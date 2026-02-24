@@ -6,7 +6,6 @@ import com.streamlite.broker.consumer.exception.ConsumerConflictException;
 import com.streamlite.broker.consumer.exception.ConsumerNotFoundException;
 import com.streamlite.broker.consumer.model.ConsumerMetadata;
 import com.streamlite.broker.consumer.repository.ConsumerMetadataRepository;
-import com.streamlite.broker.grpc.StreamgresMessage;
 import com.streamlite.broker.partition.dto.PartitionMessageDto;
 import com.streamlite.broker.partition.reading.*;
 import com.streamlite.broker.topic.exception.TopicNotFoundException;
