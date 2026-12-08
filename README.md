@@ -1,4 +1,8 @@
-# **Streamgres**
+<p align="center">
+  <img src="logo.png" alt="Streamgres logo" width="160">
+</p>
+
+<h1 align="center">Streamgres</h1>
 
 A **centralized event-streaming broker** built on **PostgreSQL + TimescaleDB**: a lightweight, developer-friendly alternative to Kafka.
 

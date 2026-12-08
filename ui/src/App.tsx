@@ -28,7 +28,7 @@ export default function App() {
     <div className="shell">
       <aside className="sidebar">
         <div className="brand">
-          <img src="/favicon.svg" width={28} height={28} alt="" />
+          <img src="/icon-192.png" width={28} height={28} alt="" />
           <div>
             <div className="brand-name">Streamgres</div>
             <div className="brand-sub">Console</div>
