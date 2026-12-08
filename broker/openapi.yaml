@@ -93,8 +93,8 @@ paths:
               schema:
                 type: string
         "400":
-          description: "Invalid name or settings, or the name is already used by a\
-            \ live or soft-deleted topic"
+          description: "Invalid name, settings or JSON body, or the name is already\
+            \ used by a live or soft-deleted topic"
           content:
             text/plain:
               schema:
@@ -1000,12 +1000,18 @@ components:
         type:
           type: string
           default: classic
-          description: Partition layout
+          description: Partition layout. Only `classic` is currently supported
           enum:
           - classic
+          - distinct
+          - priority
         schemaType:
           type: string
           description: Stored only; messages are not validated
+          enum:
+          - avro
+          - json
+          - protobuf
           example: json
         schemaDefinition:
           type: object
@@ -1182,10 +1188,21 @@ components:
           format: int32
         cleanupPolicy:
           type: string
+          enum:
+          - delete
+          - compact
         type:
           type: string
+          enum:
+          - classic
+          - distinct
+          - priority
         schemaType:
           type: string
+          enum:
+          - avro
+          - json
+          - protobuf
         schemaDefinition:
           type: object
         ownerTeam:
@@ -1247,6 +1264,10 @@ components:
           type: string
         type:
           type: string
+          enum:
+          - classic
+          - distinct
+          - priority
         partitions:
           type: integer
           format: int32
@@ -1255,6 +1276,9 @@ components:
           format: int32
         cleanupPolicy:
           type: string
+          enum:
+          - delete
+          - compact
         environment:
           type: string
         description:

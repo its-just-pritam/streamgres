@@ -1,5 +1,7 @@
 package com.streamlite.broker.platform.dto;
 
+import com.streamlite.broker.topic.model.CleanupPolicy;
+import com.streamlite.broker.topic.model.TopicType;
 import io.swagger.v3.oas.annotations.media.Schema;
 
 import java.time.OffsetDateTime;
@@ -44,10 +46,10 @@ public final class PlatformDtos {
      */
     public record TopicSummary(
             String name,
-            String type,
+            TopicType type,
             int partitions,
             Integer retentionHours,
-            String cleanupPolicy,
+            CleanupPolicy cleanupPolicy,
             String environment,
             String description,
             List<String> tags,

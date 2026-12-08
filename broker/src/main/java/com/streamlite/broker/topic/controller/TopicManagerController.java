@@ -18,6 +18,7 @@ import io.swagger.v3.oas.annotations.tags.Tag;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
@@ -81,7 +82,7 @@ public class TopicManagerController {
     @Operation(summary = "Create a topic",
             description = "Creates the topic and one TimescaleDB hypertable per partition. Unset fields get their defaults.")
     @ApiResponse(responseCode = "200", description = "Topic created", content = @Content(mediaType = "text/plain", schema = @Schema(type = "string")))
-    @ApiResponse(responseCode = "400", description = "Invalid name or settings, or the name is already used by a live or soft-deleted topic", content = @Content(mediaType = "text/plain", schema = @Schema(type = "string")))
+    @ApiResponse(responseCode = "400", description = "Invalid name, settings or JSON body, or the name is already used by a live or soft-deleted topic", content = @Content(mediaType = "text/plain", schema = @Schema(type = "string")))
     @ApiResponse(responseCode = "404", description = "Unknown tenant", content = @Content(mediaType = "text/plain", schema = @Schema(type = "string")))
     @ApiResponse(responseCode = "500", description = "Creating the partition tables or the metadata failed", content = @Content(mediaType = "text/plain", schema = @Schema(type = "string")))
     @PostMapping("/{topicName}")
@@ -139,6 +140,18 @@ public class TopicManagerController {
         return ResponseEntity
                 .status(HttpStatus.NOT_FOUND)
                 .body(ex.getMessage());
+    }
+
+    /**
+     * Maps an unreadable body to 400. An unknown enum value (type, cleanup policy, schema type) surfaces
+     * here, wrapped by Jackson; its {@link TopicInvalidException} message is returned as is.
+     */
+    @ExceptionHandler(HttpMessageNotReadableException.class)
+    public ResponseEntity<Object> handleError(HttpMessageNotReadableException ex) {
+        Throwable cause = ex.getMostSpecificCause();
+        return ResponseEntity
+                .status(HttpStatus.BAD_REQUEST)
+                .body(cause instanceof TopicInvalidException ? cause.getMessage() : ex.getMessage());
     }
 
     /** Maps a validation failure to 400. */

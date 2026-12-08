@@ -1,5 +1,7 @@
 package com.streamlite.broker.topic.model;
 
+import org.hibernate.type.SqlTypes;
+import org.hibernate.annotations.JdbcTypeCode;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.streamlite.broker.topic.dto.TopicRequest;
 import com.vladmihalcea.hibernate.type.json.JsonType;
@@ -62,15 +64,18 @@ public class TopicMetadata {
     private Integer retentionHours = 168;
 
     /** {@code delete} or {@code compact}; decides what a soft delete keeps. See {@link TopicRequest}. */
+    @Convert(converter = CleanupPolicy.JpaConverter.class)
     @Column(columnDefinition = "text")
-    private String cleanupPolicy;
+    private CleanupPolicy cleanupPolicy;
 
     /** Partition layout, selects the builder, ingester and reader. Currently always {@code classic}. */
+    @Convert(converter = TopicType.JpaConverter.class)
     @Column(columnDefinition = "text")
-    private String type;
+    private TopicType type;
 
+    @Convert(converter = SchemaType.JpaConverter.class)
     @Column(columnDefinition = "text")
-    private String schemaType;
+    private SchemaType schemaType;
 
     @Type(JsonType.class)
     @Column(columnDefinition = "jsonb")
@@ -79,6 +84,9 @@ public class TopicMetadata {
     @Column(columnDefinition = "text")
     private String ownerTeam;
 
+    /** Stored as a PostgreSQL {@code text[]}; Hibernate 6 maps {@code String[]} to SQL arrays natively. */
+    @SuppressWarnings("JpaAttributeTypeInspection") // JPA spec doesn't list String[] as basic; Hibernate supports it
+    @JdbcTypeCode(SqlTypes.ARRAY)
     @Column(name = "tags", columnDefinition = "text[]")
     private String[] tags;
 

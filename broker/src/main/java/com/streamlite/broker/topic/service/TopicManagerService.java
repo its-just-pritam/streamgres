@@ -1,5 +1,7 @@
 package com.streamlite.broker.topic.service;
 
+import com.streamlite.broker.topic.model.TopicType;
+import com.streamlite.broker.topic.model.CleanupPolicy;
 import com.streamlite.broker.partition.builder.*;
 import com.streamlite.broker.topic.dto.TopicRequest;
 import com.streamlite.broker.topic.exception.TopicConflictException;
@@ -18,12 +20,9 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
-import org.springframework.web.bind.annotation.RequestMapping;
-import org.springframework.web.bind.annotation.RestController;
 
 import java.time.OffsetDateTime;
 import java.util.List;
-import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -107,14 +106,14 @@ public class TopicManagerService {
      * Builds the partition hypertables for the topic type. Unknown types build nothing. A builder that
      * fails part-way drops the partitions it already made before rethrowing.
      */
-    private void createPhysicalPartitions(String topicName, Integer count, Integer retention, String type) {
+    private void createPhysicalPartitions(String topicName, Integer count, Integer retention, TopicType type) {
         BasePartitionBuilder partitionBuilder;
 
-        if(Objects.equals(type, "classic"))
+        if(type == TopicType.CLASSIC)
             partitionBuilder = new ClassicPartitionBuilder(topicName, count, retention);
-//        else if(Objects.equals(type, "distinct"))
+//        else if(type == TopicType.DISTINCT)
 //            partitionBuilder = new DistinctPartitionBuilder(topicName, count, retention);
-//        else if(Objects.equals(type, "priority"))
+//        else if(type == TopicType.PRIORITY)
 //            partitionBuilder = new PriorityPartitionBuilder(topicName, count, retention);
         else
             partitionBuilder = new NullPartitionBuilder();
@@ -214,7 +213,7 @@ public class TopicManagerService {
             throw new UserNotFoundException("User " + tenantId + " not found!");
 
         int partitions = 0;
-        String cleanupPolicy;
+        CleanupPolicy cleanupPolicy;
 
         Optional<TopicMetadata> topicMetadata = topicMetadataRepository.findByUserIdAndTopicName(topicUser.get().getId(), topicName);
         if(topicMetadata.isPresent()) {
@@ -231,7 +230,7 @@ public class TopicManagerService {
             if(deletedTopicMetadataList.isEmpty())
                 throw new TopicNotFoundException("Topic " + topicName + " does not exist!");
 
-            cleanupPolicy = "delete";
+            cleanupPolicy = CleanupPolicy.DELETE;
             try {
                 for (DeletedTopicMetadata deletedTopicMetadata: deletedTopicMetadataList) {
                     partitions = Math.max(partitions, deletedTopicMetadata.getPartitions());
@@ -257,9 +256,9 @@ public class TopicManagerService {
      * a topic with any other policy than {@code delete} or {@code compact} is left untouched.
      */
     private void deleteTopicMetadata(TopicMetadata topicMetadata) {
-        if(Objects.equals(topicMetadata.getCleanupPolicy(), "delete"))
+        if(topicMetadata.getCleanupPolicy() == CleanupPolicy.DELETE)
             topicMetadataRepository.deleteById(topicMetadata.getId());
-        else if(Objects.equals(topicMetadata.getCleanupPolicy(), "compact")) {
+        else if(topicMetadata.getCleanupPolicy() == CleanupPolicy.COMPACT) {
             deletedTopicMetadataRepository.save(topicMetadata.buildDeletedTopicMetadata());
             topicMetadataRepository.deleteById(topicMetadata.getId());
         }
@@ -269,15 +268,15 @@ public class TopicManagerService {
      * Drops what the cleanup policy says to drop for partitions {@code 0..partitions-1}: the tables for
      * {@code delete}, only the {@code _timestamp_idx} index for {@code compact}. Missing objects are ignored.
      */
-    private void deletePhysicalPartitions(String topicName, Integer partitions, String cleanupPolicy) {
+    private void deletePhysicalPartitions(String topicName, Integer partitions, CleanupPolicy cleanupPolicy) {
 
-        if(Objects.equals(cleanupPolicy, "delete")) {
+        if(cleanupPolicy == CleanupPolicy.DELETE) {
             for (int partition=0; partition<partitions; ++partition) {
                 String partitionName = topicName + "_" + "partition" + "_" + partition;
                 String sql = String.format("DROP TABLE IF EXISTS %s;", partitionName);
                 datastoreTemplate.execute(sql);
             }
-        } else if(Objects.equals(cleanupPolicy, "compact")) {
+        } else if(cleanupPolicy == CleanupPolicy.COMPACT) {
             for (int partition=0; partition<partitions; ++partition) {
                 String indexName = topicName + "_" + "partition" + "_" + partition + "_timestamp_idx";
                 String sql = String.format("DROP INDEX IF EXISTS %s;", indexName);

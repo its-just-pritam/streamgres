@@ -1,5 +1,8 @@
 package com.streamlite.broker.topic.dto;
 
+import com.streamlite.broker.topic.model.TopicType;
+import com.streamlite.broker.topic.model.SchemaType;
+import com.streamlite.broker.topic.model.CleanupPolicy;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.streamlite.broker.topic.exception.TopicInvalidException;
 import io.swagger.v3.oas.annotations.media.Schema;
@@ -39,14 +42,14 @@ public class TopicRequest {
      * and moves the metadata to {@code deleted_topic_metadata}. Defaults to {@code delete}.
      */
     @Schema(description = "What a soft delete does: `delete` drops the data, `compact` keeps it and reserves the name",
-            allowableValues = {"delete", "compact"}, defaultValue = "delete")
-    private String cleanupPolicy;
+            defaultValue = "delete")
+    private CleanupPolicy cleanupPolicy;
     /** Partition layout. Only {@code classic} is supported, and it is the default. */
-    @Schema(description = "Partition layout", allowableValues = {"classic"}, defaultValue = "classic")
-    private String type;
+    @Schema(description = "Partition layout. Only `classic` is currently supported", defaultValue = "classic")
+    private TopicType type;
     /** Stored as metadata only; messages are not validated against the schema. */
     @Schema(description = "Stored only; messages are not validated", example = "json")
-    private String schemaType;
+    private SchemaType schemaType;
     /** Stored as metadata only; messages are not validated against the schema. */
     @Schema(description = "Stored only; messages are not validated")
     private JsonNode schemaDefinition;
@@ -65,25 +68,20 @@ public class TopicRequest {
      */
     public void sanitize() {
 
-        List<String> typeCollection = List.of("classic");
-        List<String> cleanupPolicyCollection = List.of("compact", "delete");
-
         environment = Optional.ofNullable(environment).orElse("dev");
         partitions = Optional.ofNullable(partitions).orElse(1);
         replicationFactor = Optional.ofNullable(replicationFactor).orElse(2);
         retentionHours = Optional.ofNullable(retentionHours).orElse(168);
-        cleanupPolicy = Optional.ofNullable(cleanupPolicy).orElse("delete");
+        cleanupPolicy = Optional.ofNullable(cleanupPolicy).orElse(CleanupPolicy.DELETE);
         tags = Optional.ofNullable(tags).orElse(List.of());
-        type = Optional.ofNullable(type).orElse("classic");
+        type = Optional.ofNullable(type).orElse(TopicType.CLASSIC);
 
-        if(!typeCollection.contains(type))
-            throw new TopicInvalidException("Topic type supported for [" + String.join(",", typeCollection) + "]");
+        if(type != TopicType.CLASSIC)
+            throw new TopicInvalidException("Topic type supported for [" + TopicType.CLASSIC.getValue() + "]");
         if (partitions > 100)
             throw new TopicInvalidException("Max partitions per topic is 100");
         if(retentionHours > 720)
             throw new TopicInvalidException("Max retention period per topic is 720 hours");
-        if(!cleanupPolicyCollection.contains(cleanupPolicy))
-            throw new TopicInvalidException("Topic cleanup policy supported for [" + String.join(",", cleanupPolicyCollection) + "]");
         if(replicationFactor > 3)
             throw new TopicInvalidException("Max replication factor per topic is 3");
     }

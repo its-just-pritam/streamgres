@@ -1,5 +1,6 @@
 package com.streamlite.broker.consumer.service;
 
+import com.streamlite.broker.topic.model.TopicType;
 import com.streamlite.broker.consumer.dto.ConsumerResponseDto;
 import com.streamlite.broker.consumer.dto.PartitionSpecDto;
 import com.streamlite.broker.consumer.exception.ConsumerConflictException;
@@ -312,14 +313,14 @@ public class ConsumerService {
             throw new ConsumerNotFoundException("Consumer " + consumerName + " does not exist!");
 
         Long offset = consumerMetadata.get().getPartitionOffset();
-        String type = topicMetadata.get().getType();
+        TopicType type = topicMetadata.get().getType();
 
         BasePartitionReader partitionReader = new NullPartitionReader();
-        if(Objects.equals(type, "classic"))
+        if(type == TopicType.CLASSIC)
             partitionReader = new ClassicPartitionReader(topicName, partition, offset, 10);
-//        else if(Objects.equals(type, "distinct"))
+//        else if(type == TopicType.DISTINCT)
 //            partitionReader = new DistinctPartitionReader(topicName, partition, offset, 10);
-//        else if(Objects.equals(type, "priority"))
+//        else if(type == TopicType.PRIORITY)
 //            partitionReader = new PriorityPartitionReader(topicName, partition, offset, 10);
 
         return partitionReader.read(jdbcTemplate);

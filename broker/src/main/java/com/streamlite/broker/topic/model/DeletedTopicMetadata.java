@@ -1,5 +1,7 @@
 package com.streamlite.broker.topic.model;
 
+import org.hibernate.type.SqlTypes;
+import org.hibernate.annotations.JdbcTypeCode;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.streamlite.broker.topic.dto.TopicRequest;
 import com.vladmihalcea.hibernate.type.json.JsonType;
@@ -55,14 +57,17 @@ public class DeletedTopicMetadata {
     @Column(columnDefinition = "integer")
     private Integer retentionHours;
 
+    @Convert(converter = CleanupPolicy.JpaConverter.class)
     @Column(columnDefinition = "text")
-    private String cleanupPolicy;
+    private CleanupPolicy cleanupPolicy;
 
+    @Convert(converter = TopicType.JpaConverter.class)
     @Column(columnDefinition = "text")
-    private String type;
+    private TopicType type;
 
+    @Convert(converter = SchemaType.JpaConverter.class)
     @Column(columnDefinition = "text")
-    private String schemaType;
+    private SchemaType schemaType;
 
     @Type(JsonType.class)
     @Column(columnDefinition = "jsonb")
@@ -71,6 +76,9 @@ public class DeletedTopicMetadata {
     @Column(columnDefinition = "text")
     private String ownerTeam;
 
+    /** Stored as a PostgreSQL {@code text[]}; Hibernate 6 maps {@code String[]} to SQL arrays natively. */
+    @SuppressWarnings("JpaAttributeTypeInspection") // JPA spec doesn't list String[] as basic; Hibernate supports it
+    @JdbcTypeCode(SqlTypes.ARRAY)
     @Column(name = "tags", columnDefinition = "text[]")
     private String[] tags;
 
