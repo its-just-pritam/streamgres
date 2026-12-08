@@ -31,6 +31,8 @@
   --shadow: 0 1px 2px rgba(16, 24, 40, 0.05), 0 1px 3px rgba(16, 24, 40, 0.06);
   --shadow-lg: 0 12px 32px rgba(16, 24, 40, 0.18);
   --radius: 10px;
+  --focus-ring: 0 0 0 3px rgba(37, 125, 224, 0.22);
+  --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath d='M3 4.5 6 7.5 9 4.5' fill='none' stroke='%235f6368' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
   --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-family: system-ui, -apple-system, 'Segoe UI', sans-serif;
   font-size: 14px;
@@ -64,6 +66,8 @@
   --neutral-soft: #2a2a2a;
   --shadow: none;
   --shadow-lg: 0 12px 32px rgba(0, 0, 0, 0.6);
+  --focus-ring: 0 0 0 3px rgba(51, 140, 237, 0.30);
+  --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath d='M3 4.5 6 7.5 9 4.5' fill='none' stroke='%23a8a8a8' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
 }
 
 * { box-sizing: border-box; }
@@ -152,12 +156,41 @@ tbody tr:hover td { background: var(--surface-hover); }
 .btn.icon.sm { width: 28px; }
 
 input, select, textarea {
-  font: inherit; color: var(--text); background: var(--surface);
-  border: 1px solid var(--border-strong); border-radius: 8px; padding: 7px 10px; min-height: 34px; width: 100%;
+  font: inherit; color: var(--text); background-color: var(--surface);
+  border: 1px solid var(--border-strong); border-radius: 8px; padding: 0 10px; height: 34px; width: 100%;
+  transition: border-color 0.12s, box-shadow 0.12s;
 }
-textarea { font-family: var(--mono); font-size: 12.5px; resize: vertical; line-height: 1.5; }
-input:focus, select:focus, textarea:focus, .btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-input[type='checkbox'] { width: auto; min-height: 0; accent-color: var(--accent); }
+textarea { height: auto; padding: 8px 10px; font-family: var(--mono); font-size: 12.5px; resize: vertical; line-height: 1.5; }
+/* Custom chevron: the native one sits against the edge and its padding differs from text inputs */
+select {
+  appearance: none; -webkit-appearance: none; cursor: pointer;
+  padding-right: 32px; background-image: var(--chevron); background-repeat: no-repeat;
+  background-position: right 10px center; background-size: 12px;
+  text-overflow: ellipsis; white-space: nowrap; overflow: hidden;
+}
+input::placeholder, textarea::placeholder { color: var(--text-3); }
+input:hover:not(:disabled):not(:focus), select:hover:not(:disabled):not(:focus), textarea:hover:not(:disabled):not(:focus) {
+  border-color: var(--text-3);
+}
+input:focus, select:focus, textarea:focus { outline: none; border-color: var(--accent); box-shadow: var(--focus-ring); }
+input:disabled, select:disabled, textarea:disabled { opacity: 0.55; cursor: not-allowed; background-color: var(--surface-2); }
+.btn:focus-visible, .tab:focus-visible, .seg button:focus-visible, summary:focus-visible { outline: none; box-shadow: var(--focus-ring); }
+input[type='checkbox'] { width: 15px; height: 15px; margin: 0; padding: 0; accent-color: var(--accent); cursor: pointer; }
+input[type='checkbox']:focus { box-shadow: none; }
+
+/* Disclosure (<details>) styled like the small ghost toggles, with a rotating chevron */
+details > summary {
+  list-style: none; display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px 0 8px;
+  border-radius: 8px; font-size: 12.5px; font-weight: 500; color: var(--text-2); cursor: pointer; user-select: none;
+}
+details > summary::-webkit-details-marker { display: none; }
+details > summary::before {
+  content: ''; width: 12px; height: 12px; background: var(--chevron) center / 12px no-repeat;
+  transform: rotate(-90deg); transition: transform 0.15s;
+}
+details[open] > summary::before { transform: none; }
+details > summary:hover { background: var(--surface-hover); color: var(--text); }
+details[open] > summary { margin-bottom: 2px; }
 .field { display: flex; flex-direction: column; gap: 6px; }
 .field > span { font-size: 12px; font-weight: 500; color: var(--text-2); }
 .field .hint { font-size: 12px; color: var(--text-3); }

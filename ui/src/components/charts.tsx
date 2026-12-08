@@ -36,7 +36,7 @@ export function ColumnChart({ data, height = 200, tooltip, highlight }: {
   const max = niceMax(Math.max(...data.map((d) => d.value), 0))
   const ticks = [0, 0.25, 0.5, 0.75, 1].map((f) => f * max)
   const band = innerW / Math.max(1, data.length)
-  const barW = Math.min(24, Math.max(2, band - 2))
+  const barW = Math.min(56, Math.max(2, band * 0.6))
   const showEvery = Math.ceil(data.length / Math.max(1, Math.floor(innerW / 36)))
   const y = (v: number) => padT + innerH - (v / max) * innerH
 

@@ -40,7 +40,7 @@ export function GroupRow({ group, showTopic, defaultOpen }: { group: GroupStatus
           <div className="row" style={{ justifyContent: 'flex-end' }}>
             <Link className="btn sm" to={`/live?topic=${group.topic}&group=${group.name}`}><IconLive size={14} /> Consume</Link>
             <button className="btn sm" onClick={() => setResetting(true)} title="Reset offsets"><IconRewind size={14} /> Reset</button>
-            <button className="btn sm ghost danger icon" onClick={() => setDeleting(true)} aria-label="Delete group"><IconTrash size={14} /></button>
+            <button className="btn sm danger icon" onClick={() => setDeleting(true)} aria-label="Delete group"><IconTrash size={14} /></button>
           </div>
         </td>
       </tr>

@@ -108,7 +108,7 @@ export default function CreateTopicModal({ onClose, onCreated }: { onClose: () =
       </div>
 
       <details>
-        <summary className="small muted" style={{ cursor: 'pointer' }}>Description, owner, tags and schema</summary>
+        <summary>Description, owner, tags and schema</summary>
         <div className="stack" style={{ marginTop: 12, gap: 14 }}>
           <label className="field"><span>Description</span><input value={description} onChange={(e) => setDescription(e.target.value)} /></label>
           <div className="form-grid">
