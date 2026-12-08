@@ -22,6 +22,13 @@ import java.time.OffsetDateTime;
 import java.util.*;
 import java.util.stream.Collectors;
 
+/**
+ * Consumer group bookkeeping backed by the {@code consumer_metadata} table: group CRUD, offset
+ * commits and reading the next batch of messages for a partition.
+ *
+ * Every method first resolves the tenant and topic and fails with {@link UserNotFoundException} or
+ * {@link TopicNotFoundException} if either is missing.
+ */
 @Slf4j
 @Service
 public class ConsumerService {
@@ -39,6 +46,12 @@ public class ConsumerService {
     }
 
 
+    /**
+     * Creates a consumer group by inserting one row per topic partition, each at offset 0, so the
+     * group starts from the beginning of every partition.
+     *
+     * @throws ConsumerConflictException if the group already exists on the topic
+     */
     public void add(String tenantId, String topicName, String consumerName) {
 
         Optional<TopicUser> topicUser = topicUserRepository.findByTenantId(tenantId);
@@ -69,6 +82,11 @@ public class ConsumerService {
         consumerMetadataRepository.saveAll(consumerMetadataList);
     }
 
+    /**
+     * Deletes every partition row of a consumer group, discarding its committed offsets.
+     *
+     * @throws ConsumerNotFoundException if the group does not exist
+     */
     public void delete(String tenantId, String topicName, String consumerName) {
 
         Optional<TopicUser> topicUser = topicUserRepository.findByTenantId(tenantId);
@@ -89,6 +107,11 @@ public class ConsumerService {
 
     }
 
+    /**
+     * Returns a consumer group with its committed offset per partition.
+     *
+     * @throws ConsumerNotFoundException if the group does not exist
+     */
     public ConsumerResponseDto get(String tenantId, String topicName, String consumerName) {
 
         Optional<TopicUser> topicUser = topicUserRepository.findByTenantId(tenantId);
@@ -121,6 +144,7 @@ public class ConsumerService {
         return consumerResponseDto;
     }
 
+    /** Returns every consumer group on the topic, grouped by name, with committed offsets per partition. Order is unspecified. */
     public List<ConsumerResponseDto> list(String tenantId, String topicName) {
 
         Optional<TopicUser> topicUser = topicUserRepository.findByTenantId(tenantId);
@@ -158,6 +182,12 @@ public class ConsumerService {
         return consumerResponseDtoList;
     }
 
+    /**
+     * Checks that the tenant, topic and consumer group exist before a gRPC client may join, refresh or leave.
+     *
+     * @return the group's partition rows, one per topic partition
+     * @throws ConsumerNotFoundException if the group does not exist
+     */
     public List<ConsumerMetadata> validateListener(String tenantId, String topicName, String consumerName) {
 
         Optional<TopicUser> topicUser = topicUserRepository.findByTenantId(tenantId);
@@ -176,6 +206,15 @@ public class ConsumerService {
         return consumerMetadataList;
     }
 
+    /**
+     * Commits an acknowledged offset for one partition and records {@code session} as its current owner.
+     *
+     * The stored offset never moves backwards: the larger of the stored and given offset is kept.
+     *
+     * @param offset last processed offset; later reads start strictly after it
+     * @param session session id written to {@code leader_broker}
+     * @throws ConsumerNotFoundException if the group has no row for the partition
+     */
     public void updatePartitionOffset(
             String tenantId,
             String topicName,
@@ -205,6 +244,15 @@ public class ConsumerService {
 
     }
 
+    /**
+     * Commits a final offset for a partition and releases it, but only if {@code session} is still
+     * recorded as the partition's owner; otherwise does nothing.
+     *
+     * Used when an ack names a partition other than the one the session is now assigned to, so a stale
+     * owner can flush its progress without overwriting a newer owner's state.
+     *
+     * @throws ConsumerNotFoundException if the group has no row for the partition
+     */
     public void verifyAndUpdatePartition(
             String tenantId,
             String topicName,
@@ -236,6 +284,14 @@ public class ConsumerService {
 
     }
 
+    /**
+     * Reads the next batch (up to 10) of messages after the group's committed offset on a partition.
+     *
+     * This does not advance the offset, so the same messages are returned until they are acknowledged.
+     * Only {@code classic} topics are readable; other topic types yield an empty list.
+     *
+     * @throws ConsumerNotFoundException if the group has no row for the partition
+     */
     public List<PartitionMessageDto> fetchMessages(
             String tenantId,
             String topicName,

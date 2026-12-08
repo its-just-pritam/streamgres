@@ -3,8 +3,21 @@ package com.streamlite.broker.partition.builder;
 import java.util.ArrayList;
 import java.util.HashMap;
 
+/**
+ * Builds partitions for the priority topic type.
+ *
+ * The schema is the classic one plus an {@code INT priority} column (default 1) that is also part
+ * of the primary key {@code (msg_offset, priority, timestamp)}. Readers return higher-priority
+ * messages first instead of strict offset order; see
+ * {@link com.streamlite.broker.partition.reading.PriorityPartitionReader}.
+ */
 public class PriorityPartitionBuilder extends BasePartitionBuilder {
 
+    /**
+     * Prepares the DDL for {@code count} partitions; nothing runs until {@link #build}.
+     *
+     * @param retention hours; passed to a one-off {@code drop_chunks} call at creation time
+     */
     public PriorityPartitionBuilder(String topicName, Integer count, Integer retention) {
 
         builderQueries = new HashMap<>();

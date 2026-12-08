@@ -1,421 +1,292 @@
 # **Streamgres**
 
-A **centralized event-streaming broker** built on **TimescaleDB**, offering a lightweight and developer-friendly alternative to Kafka.
+A **centralized event-streaming broker** built on **PostgreSQL + TimescaleDB**: a lightweight, developer-friendly alternative to Kafka.
 
 Streamgres provides:
 
-* ⚡ **REST-based message ingestion**
-* 🔄 **GRPC-based message streaming**
-* 📦 **Topic management**
-* 👥 **Consumer group management**
-* 📨 **High-throughput event streaming**
+* ⚡ **REST message ingestion**: send a JSON array, get a `202`
+* 🔄 **gRPC message streaming** with consumer groups, partition assignment and rebalancing
+* 📦 **Topics and partitions**, each partition stored as a TimescaleDB hypertable with time-based retention
+* 👥 **Consumer groups** with committed offsets per partition
+* 🖥️ **A web console** to create topics, produce, browse messages, consume live and watch lag
+* 📈 **Prometheus metrics** and Grafana, out of the box
 
-> Built for simplicity — no client libraries, no heavy config. Just plug and stream.
-
----
-
-# 🚀 **API Documentation**
-
-## 🧩 **Base URL**
-
-```
-http://localhost:8080/user/{user}
-```
-
-Replace `{user}` with your user identifier.
+> Built for simplicity: no client libraries and no heavy configuration. Plug in and stream.
 
 ---
 
-## 📚 **Endpoints Overview**
+## Contents
 
-| Category      | Endpoint                                      | Method | Description          |
-| ------------- | --------------------------------------------- | ------ | -------------------- |
-| **Topics**    | `/topic/{topicName}`                          | POST   | Create a topic       |
-| Topics        | `/topic/{topicName}`                          | GET    | Get topic details    |
-| Topics        | `/topic/list`                                 | GET    | List all topics      |
-| Topics        | `/topic/{topicName}`                          | DELETE | Delete a topic       |
-| **Consumers** | `/topic/{topicName}/consumer/{consumerGroup}` | POST   | Create a consumer    |
-| Consumers     | `/topic/{topicName}/consumer/{consumerGroup}` | GET    | Get consumer details |
-| Consumers     | `/topic/{topicName}/consumer/list`            | GET    | List consumer groups |
-
----
-
-# 🗃️ **Topic APIs**
+- [Quick start](#-quick-start)
+- [Web console](#️-web-console)
+- [How it works](#-how-it-works)
+- [REST API](#-rest-api)
+- [gRPC consumer API](#-grpc-consumer-api)
+- [Observability](#-observability)
+- [Local development](#-local-development)
+- [Known limitations](#-known-limitations)
 
 ---
 
-## ➕ **Create Topic**
+# 🚀 Quick start
 
-**POST** `/topic/{topicName}`
-
-### **Request Body**
-
-```json
-{
-  "partitions": 4,
-  "schemaDefinition": "{}",
-  "cleanupPolicy": "delete",
-  "type": "classic"
-}
-```
-
-### **Example**
-
-```
-POST http://localhost:8080/user/{user}/topic/topic2
-```
-
----
-
-## 🔍 **Get Topic**
-
-**GET** `/topic/{topicName}`
-
-### **Example**
-
-```
-GET http://localhost:8080/user/{user}/topic/first_topic
-```
-
----
-
-## 📄 **List Topics**
-
-**GET** `/topic/list`
-
-### **Example**
-
-```
-GET http://localhost:8080/user/{user}/topic/list
-```
-
----
-
-## ❌ **Delete Topic**
-
-**DELETE** `/topic/{topicName}`
-
-### **Optional Query Parameters**
-
-| Name   | Type    | Description           |
-| ------ | ------- | --------------------- |
-| `hard` | boolean | Hard delete the topic |
-
-### **Example**
-
-```
-DELETE http://localhost:8080/user/{user}/topic/topic2
-```
-
----
-
-# 👥 **Consumer APIs**
-
----
-
-## ➕ **Create Consumer**
-
-**POST** `/topic/{topicName}/consumer/{consumerGroup}`
-
-### **Example**
-
-```
-POST http://localhost:8080/user/{user}/topic/topic2/consumer/default
-```
-
----
-
-## 🔍 **Get Consumer**
-
-**GET** `/topic/{topicName}/consumer/{consumerGroup}`
-
-### **Example**
-
-```
-GET http://localhost:8080/user/{user}/topic/topic3/consumer/default
-```
-
----
-
-## 📄 **List Consumers**
-
-**GET** `/topic/{topicName}/consumer/list`
-
-### **Example**
-
-```
-GET http://localhost:8080/user/{user}/topic/topic1/consumer/list
-```
-
----
-
-# 🏃‍♂️ **Run Streamgres Locally**
-
-> **Important Notes**
+> **Before you start**
 >
-> * Use this setup only for **local development**
-> * Ensure **Docker Desktop** is installed
-> * Stop any locally running **PostgreSQL** instance
-> * Ensure ports **8080**, **8081**, **9090** and **5432** are free
-
----
-
-## 🔧 **Setup Instructions**
-
-### 1. Clone the Repository
+> * This setup is for **local development** only
+> * Install **Docker Desktop**
+> * Stop any PostgreSQL running locally
+> * Make sure ports **3000**, **3001**, **5432**, **8080**, **8081**, **9090** and **9091** are free
 
 ```bash
 git clone https://github.com/its-just-pritam/streamgres.git
-```
-
-### 2. Navigate to Project Directory
-
-```bash
 cd streamgres
-```
-
-### 3. Build & Start the Stack
-
-```bash
 docker compose up --build -d
 ```
 
-Wait until TimescaleDB and Streamgres broker become healthy.
+Wait until TimescaleDB and the broker are healthy (`docker ps`), then open the console at **http://localhost:3001**.
 
-🎉 **Streamgres is now LIVE!**
+| Service | URL | Purpose |
+|---|---|---|
+| **Web console** | http://localhost:3001 | Create topics, produce, consume, monitor |
+| Broker REST API | http://localhost:8080 | Topic, consumer group and ingestion API |
+| Broker gRPC | `localhost:9090` | Consumer streaming |
+| TimescaleDB | `localhost:5432` | Metadata, partitions and offsets (`postgres` / `password`) |
+| pgweb | http://localhost:8081 | Database browser |
+| Prometheus | http://localhost:9091 | Metrics scraped from the broker |
+| Grafana | http://localhost:3000 | Dashboards (default login `admin` / `admin`) |
 
----
+A user called **`ADMIN`** is created when the database is first initialised.
 
-## 🗄️ Database UI
-
-Open TimescaleDB Visualizer:
-
-```
-http://localhost:8081/
-```
-![Data Visualizer](https://github.com/its-just-pritam/streamgres/blob/main/data_viewer.png)
-
----
-
-## 🛑 Stop & Clean All Data
+### Stop and clean up
 
 ```bash
-docker compose down -v
+docker compose down      # stop, keep data
+docker compose down -v   # stop and delete all data
 ```
 
-Got it — here is a clean, polished **“Testing”** section you can drop into your README.
+---
+
+# 🖥️ Web console
+
+The console (`ui/`) is a React app served by nginx. It talks to the broker through `/api`, so no CORS setup is needed.
+
+| Page | What you can do |
+|---|---|
+| **Overview** | Totals for topics, partitions, messages, groups, live sessions and lag. A live ingestion-rate chart. Busiest topics and connected consumers |
+| **Topics** | Search topics (including by tag) and create new ones (partitions, retention, cleanup policy, environment, tags, JSON schema, plus an optional starter consumer group) |
+| **Topic → Partitions** | Messages per partition (shows key skew), offsets, size on disk and last write for each partition |
+| **Topic → Messages** | Browse any partition, newest first or from a given offset, with JSON pretty-printing and headers. Optional tail mode. **Browsing never moves a consumer offset** |
+| **Topic → Consumer groups** | Create, inspect, reset and delete groups |
+| **Topic → Produce** / **Produce** | Send one message (and see which partition the key maps to), a JSON batch, or generate thousands of test messages from a template |
+| **Topic → Configuration** | Topic settings and the raw metadata |
+| **Consumer groups** | Every group with state, members, lag per partition, partition owners and heartbeats. **Reset offsets** to earliest, latest or a given offset. Live session table |
+| **Live consumer** | Join a consumer group from the browser and watch messages arrive, with auto-ack or manual per-message ack. Open a second tab to watch the partitions rebalance |
+
+Everywhere: a user switcher, auto-refresh (2s, 5s, 15s or off), light and dark themes, broker health, and **Show curl** on forms to copy the equivalent API call.
 
 ---
 
-# 🧪 Testing
+# 🧠 How it works
 
-This section explains how to verify that Streamgres is running correctly and how to test the functionality. You can download the **Postman Collection** available in the code repo for:
+![Architecture](streamgres.drawio.png)
 
-- Creating Topic
-- Creating Consumer
-- Sending messages to the topic
-- Joining a Consumer group
-- Consuming messages
+**Topics and partitions.** Creating topic `orders` with 3 partitions creates three hypertables: `orders_partition_0`, `orders_partition_1` and `orders_partition_2`. Each row is one message (`msg_offset`, `timestamp`, `msg_key`, `msg_value`, `msg_headers`). `msg_offset` is a `BIGSERIAL`, so offsets in a partition start at 1 and only grow. Retention is applied by dropping TimescaleDB chunks older than `retentionHours`.
+
+**Producing.** `POST /user/{user}/ingest/{topic}` hashes each message key (SHA-256) to choose its partition, so messages with the same key always land in the same partition, in order. Messages without a key go to a random partition. A batch is written in one transaction.
+
+**Consumer groups and offsets.** A consumer group stores one **committed offset** per partition in `consumer_metadata`. A consumer reads messages after that offset and acknowledges (`ack`) the last offset it processed. **Lag** is the partition's latest offset minus the committed offset.
+
+**Membership and rebalancing.** Consumer instances `join` a group over gRPC. The broker spreads the partitions across the connected instances (partition number modulo instance count) and gives each assignment a **session** ID. Instances send heartbeats (`pulse`) and poll for messages (`listen`) using their sessions. When an instance joins, partitions are reassigned. When one leaves, the group is reset and the others rejoin. Group state lives in the broker's memory.
 
 ---
 
-## ✅ 1. Verify Services Are Running
+# 📚 REST API
 
-After starting Streamgres with Docker:
+Base URL: `http://localhost:8080`. Replace `{user}` with your user (for example `ADMIN`). Topic names may contain letters, numbers and underscores.
+
+The full OpenAPI 3 spec is served by the broker at [`/v3/api-docs`](http://localhost:8080/v3/api-docs) (YAML: [`/v3/api-docs.yaml`](http://localhost:8080/v3/api-docs.yaml)), with an interactive Swagger UI at [`/swagger-ui.html`](http://localhost:8080/swagger-ui.html). A snapshot is checked in at [`broker/openapi.yaml`](broker/openapi.yaml).
+
+## Topics
+
+| Method | Endpoint | Description |
+|---|---|---|
+| `POST` | `/user/{user}/topic/{topic}` | Create a topic |
+| `GET` | `/user/{user}/topic/{topic}` | Get topic metadata |
+| `GET` | `/user/{user}/topic/list` | List topics |
+| `DELETE` | `/user/{user}/topic/{topic}?hard=false` | Delete a topic (see below) |
 
 ```bash
-docker ps
-```
-
-Ensure the following containers are **healthy**:
-
-| Service       | Port       | Purpose                   |
-| ------------- |------------| ------------------------- |
-| Streamgres    | 8080, 9090 | REST API + GRPC streaming |
-| TimescaleDB   | 5432       | Topic storage + offsets   |
-| DB Visualizer | 8081       | Database UI (optional)    |
-
-
----
-
-## 🧪 2. Create Resources
-
-### Create Topic (demo-topic)
-
-```bash
-curl -X POST \
-  http://localhost:8080/user/ADMIN/topic/demo-topic \
-  -H "Content-Type: application/json" \
+curl -X POST http://localhost:8080/user/ADMIN/topic/orders \
+  -H 'Content-Type: application/json' \
   -d '{
         "partitions": 3,
-        "schemaDefinition": "{}",
+        "retentionHours": 168,
         "cleanupPolicy": "delete",
-        "type": "classic"
+        "type": "classic",
+        "description": "Order events",
+        "tags": ["demo"]
       }'
 ```
 
-Expected HTTP 200/201 response.
+| Field | Default | Notes |
+|---|---|---|
+| `partitions` | `1` | 1–100. Cannot be changed later |
+| `retentionHours` | `168` | Up to 720 |
+| `cleanupPolicy` | `delete` | `delete` drops the data when the topic is deleted. `compact` keeps it and archives the topic (its name cannot be reused until a hard delete) |
+| `type` | `classic` | Only `classic` is available for now |
+| `environment` | `dev` | `dev`, `staging` or `prod` |
+| `description`, `ownerTeam`, `tags`, `schemaType`, `schemaDefinition` | – | Stored as metadata only |
 
-### Verify Topic Exists
+`DELETE …?hard=true` always drops the partitions and frees the name.
+
+## Consumer groups
+
+| Method | Endpoint | Description |
+|---|---|---|
+| `POST` | `/user/{user}/topic/{topic}/consumer/{group}` | Create a group (offsets start at 0) |
+| `GET` | `/user/{user}/topic/{topic}/consumer/{group}` | Committed offset per partition |
+| `GET` | `/user/{user}/topic/{topic}/consumer/list` | List groups on a topic |
+| `DELETE` | `/user/{user}/topic/{topic}/consumer/{group}` | Delete a group |
+
+## Ingestion
+
+**POST** `/user/{user}/ingest/{topic}` takes a JSON array and returns `202 Accepted`.
 
 ```bash
-curl http://localhost:8080/user/ADMIN/topic/demo-topic
-```
-
-Should return topic metadata.
-
-
-### Create a Consumer Group
-
-```bash
-curl -X POST \
-  http://localhost:8080/user/ADMIN/topic/demo-topic/consumer/default
-```
-
-
-### List Consumers
-
-```bash
-curl http://localhost:8080/user/ADMIN/topic/demo-topic/consumer/list
-```
-
----
-
-## 📤 3. Publish Messages
-
-You can import the **Postman Collection** to simulate bulk production of messages
-```bash
-curl -X POST \
-  http://localhost:8080/user/ADMIN/ingest/demo-topic \
-  -H "Content-Type: application/json" \
+curl -X POST http://localhost:8080/user/ADMIN/ingest/orders \
+  -H 'Content-Type: application/json' \
   -d '[
-        {
-          "messageKey": "Hello there",
-          "message": "Hello there",
-          "timestamp": 1764686720
-        }
+        { "messageKey": "order-1", "message": "{\"status\":\"created\"}", "headers": { "source": "web" } },
+        { "messageKey": "order-1", "message": "{\"status\":\"paid\"}", "timestamp": "2026-01-01T10:00:00Z" },
+        { "message": "no key: lands on a random partition" }
       ]'
 ```
 
----
+| Field | Required | Notes |
+|---|---|---|
+| `message` | yes | The value, as a string (send JSON as an escaped string) |
+| `messageKey` | no | Chooses the partition |
+| `headers` | no | String-to-string map |
+| `timestamp` | no | ISO-8601 or epoch seconds. Defaults to now |
 
-## 📥 4. Subscribe and Consume
+## Console API
 
-Create a new **Postman Collection** with GRPC template.
-Create a new request.
-Import the following `.proto` file into the request.
+The web console uses these endpoints, and you can call them directly. All of them are read-only except the offset reset and the live consumer.
 
-```bash
-syntax = "proto3";
+| Method | Endpoint | Description |
+|---|---|---|
+| `GET` | `/tenants` | List users |
+| `GET` | `/user/{user}/overview` | Totals and a summary of every topic |
+| `GET` | `/user/{user}/sessions` | Live partition assignments held by the broker |
+| `GET` | `/user/{user}/topic/{topic}/stats` | Earliest and latest offset, message count, size and last write for each partition |
+| `GET` | `/user/{user}/topic/{topic}/messages?partition=&from=&limit=` | Browse messages without consuming. Without `from`: the newest `limit` messages. Without `partition`: newest across all partitions. `limit` is capped at 500 |
+| `GET` | `/user/{user}/topic/{topic}/partition-for?key=` | The partition a key maps to |
+| `GET` | `/user/{user}/topic/{topic}/groups` | Every group with state, members and lag per partition |
+| `GET` | `/user/{user}/topic/{topic}/consumer/{group}/lag` | One group's lag and assignments |
+| `POST` | `/user/{user}/topic/{topic}/consumer/{group}/offsets` | Reset offsets: `{"position": "earliest" \| "latest" \| "offset", "offset": 42, "partition": 0}`. Omit `partition` to reset all. Returns `409` while the group has live members |
+| `GET` | `/user/{user}/topic/{topic}/consumer/{group}/live?instanceId=&autoAck=true&pollMs=1000` | Join the group and stream messages as **Server-Sent Events** (`status`, `assignment`, `message`, `error`) |
+| `POST` | `/user/{user}/live/ack` | Manual ack for a live consumer: `{"session": "…", "partition": 0, "offset": 12}` |
+| `POST` | `/user/{user}/live/{instanceId}/stop` | Stop a live consumer and leave the group |
 
-import "google/protobuf/timestamp.proto";
-
-option java_multiple_files = true;
-option java_package = "com.streamlite.broker.grpc";
-option java_outer_classname = "ConsumerStreamingProto";
-
-service ConsumerStreamingService {
-
-  rpc join(RpcConsumerMetadata) returns (stream PartitionAssignmentMetadata);
-
-  rpc refresh(RpcConsumerMetadata) returns (stream PartitionAssignmentMetadata);
-
-  rpc listen(stream Heartbeat) returns (stream StreamgresMessage);
-
-  rpc ack(stream Acknowledgement) returns (stream HealthStatus);
-
-  rpc pulse(Heartbeat) returns (HealthStatus);
-
-  rpc leave(RpcConsumerMetadata) returns (HealthStatus);
-
-}
-
-message RpcConsumerMetadata {
-  string user = 1;
-  string topic = 2;
-  string consumer_group = 3;
-  string instance_id = 4;
-  int64 timeout = 5;
-}
-
-message PartitionAssignmentMetadata {
-  string topic = 1;
-  string consumer_group = 2;
-  string consumer_id = 3;
-  int32 partition = 4;
-  string session = 5;
-  string consumer_status = 6;
-}
-
-message Acknowledgement {
-  string session = 1;
-  int32 partition = 2;
-  int64 offset = 3;
-}
-
-message Heartbeat {
-  string session = 1;
-}
-
-message HealthStatus {
-  bool connected = 1;
-}
-
-message StreamgresMessage {
-  string key = 1;
-  bytes message = 2;
-  int32 partition = 3;
-  int64 offset = 4;
-  google.protobuf.Timestamp timestamp = 5;
-}
-
-message StreamingError {
-  int32 code = 1;
-  string message = 2;
-  string details = 3;
-}
-```
-You will see the following APIs in your request.
-
-- Make a connection by hitting the `join` endpoint, and copy the `session` id from the response.
-- You can pass the `session` id in the `pulse` endpoint to check connectivity status.
-- Hit the `listen` endpoint and start consuming messages.
-- To update the message offset, use the `ack` endpoint.
-- If you forget your `session` id, hit the `refresh` endpoint to get the existing sessions.
-- To leave the consumer group, use the `leave` endpoint.
-
-![Screenshot 2025-12-02 202357.png](https://github.com/its-just-pritam/streamgres/blob/main/grpc_request.png)
-
----
-
-## 🧹 8. Cleanup After Testing
+Try a live consumer from a terminal:
 
 ```bash
-docker compose down -v
+curl -N 'http://localhost:8080/user/ADMIN/topic/orders/consumer/default/live?instanceId=cli-1'
 ```
 
-This removes containers **and all stored data**.
+---
+
+# 🔌 gRPC consumer API
+
+The broker serves `ConsumerStreamingService` on port **9090**. The definition is in [`broker/src/main/proto/streamgres.proto`](broker/src/main/proto/streamgres.proto).
+
+| RPC | Type | Purpose |
+|---|---|---|
+| `join(RpcConsumerMetadata)` | server stream | Join a group. Returns one `PartitionAssignmentMetadata` (partition + `session`) for each partition assigned to this instance |
+| `refresh(RpcConsumerMetadata)` | server stream | Get the current assignments again, for example after a rebalance |
+| `listen(stream Heartbeat)` | bidirectional | Send `{session}` and receive up to 10 messages after the committed offset |
+| `ack(stream Acknowledgement)` | bidirectional | Commit `{session, partition, offset}` |
+| `pulse(Heartbeat)` | unary | Keep a session alive. `connected: false` means rejoin |
+| `leave(RpcConsumerMetadata)` | unary | Leave the group (this resets the group, and the other members rejoin) |
+
+`RpcConsumerMetadata` is `{ user, topic, consumer_group, instance_id, timeout }`, where `timeout` is the heartbeat timeout in seconds (minimum 300).
+
+**Consumer loop:** `join` → for each session, `listen` → process → `ack` the last offset → repeat. If `pulse` or `ack` returns `connected: false`, call `refresh` (or `join` again).
+
+To try it in Postman, create a gRPC request to `localhost:9090` and import the `.proto` file:
+
+![gRPC request in Postman](grpc_request.png)
+
+The two Postman collections in this repository (`Streamgres.postman_collection.json` and `Streamgres Publisher REST.postman_collection.json`) cover the REST calls, including bulk publishing.
 
 ---
 
-If you want, I can also add:
+# 📈 Observability
 
-* A “Postman Collection Import Guide”
-* A “Smoke Test Checklist”
-* Scenario-based tests (load test, partition test, consumer rebalance test)
+The broker exposes Spring Boot Actuator endpoints at `/actuator/health`, `/actuator/metrics` and `/actuator/prometheus`. Prometheus scrapes it every 5 seconds.
 
-Just say the word!
+Besides the standard JVM, HTTP and database pool metrics, Streamgres publishes:
 
+| Metric | Tags | Meaning |
+|---|---|---|
+| `streamgres_messages_ingested_total` | `user`, `topic` | Messages written to partitions |
+| `streamgres_messages_delivered_total` | `user`, `topic`, `consumer_group` | Messages sent to consumers (gRPC and live) |
+
+In Grafana, add a Prometheus data source pointing at `http://prometheus:9090`, then chart, for example, `rate(streamgres_messages_ingested_total[1m])`.
+
+The database itself can be browsed with pgweb at http://localhost:8081:
+
+![pgweb](data_viewer.png)
 
 ---
 
-# 🏗️ **Backend Architecture**
+# 🛠 Local development
 
-![Design](https://github.com/its-just-pritam/streamgres/blob/main/streamgres.drawio.png)
+**Broker** (Java 21, Spring Boot 3.5). This needs TimescaleDB running, for example via `docker compose up -d datastore`:
+
+```bash
+cd broker
+DATASTORE_HOST=localhost ./mvnw spring-boot:run
+```
+
+**Console** (Node 18+). The Vite dev server forwards `/api` to `http://localhost:8080`; set `BROKER_URL` to point it elsewhere:
+
+```bash
+cd ui
+npm install
+npm run dev          # http://localhost:3001 with hot reload
+npm run build        # type-check and production build into ui/dist
+```
+
+To rebuild a single service in Docker: `docker compose up --build -d broker` (or `ui`).
+
+```
+streamgres/
+├── broker/            Spring Boot broker (REST :8080, gRPC :9090)
+│   └── src/main/java/com/streamlite/broker/
+│       ├── topic/         topic management and ingestion
+│       ├── consumer/      consumer groups and the gRPC streaming service
+│       ├── partition/     partition tables: builders, ingestion, readers
+│       └── platform/      console API: stats, browsing, lag, live SSE consumer
+├── ui/                React + Vite console, served by nginx
+├── timescaledb/       database bootstrap (init.sql)
+├── prometheus/        scrape config
+└── docker-compose.yml
+```
 
 ---
 
-# 👨‍💻 Developers
+# ⚠️ Known limitations
 
-* **Pritam Mallick**
-  🔗 [https://www.linkedin.com/in/pritammallick20/](https://www.linkedin.com/in/pritammallick20/)
+* **Single broker.** Group membership and sessions are held in memory, so a broker restart drops them. Clients must rejoin, but committed offsets are kept.
+* **Priority and distinct topic types** exist in the code but are disabled. Only `classic` topics can be created.
+* **Partition count is fixed** at creation, because changing it would remap keys to different partitions.
+* **Request signing** (`X-Tenant-Id`, `X-Timestamp`, `X-Signature`, verified with each user's RSA public key) is implemented in `ClientAuthInterceptor` but only enabled for `/user/{user}/test`. All other endpoints are open, so don't expose the broker publicly.
+* **Leaving a group resets it**: the remaining members get new sessions when they rejoin.
+* **`replicationFactor`** is stored but not used.
+
+---
+
+## License
+
+See [LICENSE](LICENSE).

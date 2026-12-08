@@ -27,6 +27,14 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 
+/**
+ * Creates, looks up and deletes topics.
+ *
+ * A topic is a {@code topic_metadata} row plus one TimescaleDB hypertable per partition, named
+ * {@code <topicName>_partition_<n>}. Metadata goes through JPA and the tables through the datastore
+ * {@link JdbcTemplate}, and no transaction spans the two; each operation instead undoes its first step
+ * when the second fails, on a best-effort basis.
+ */
 @Slf4j
 @Service
 public class TopicManagerService {
@@ -54,6 +62,17 @@ public class TopicManagerService {
         this.reservedTables = List.of("partitions_metadata", "topic_metadata");
     }
 
+    /**
+     * Creates the partition tables, then the metadata row. If saving the metadata fails, the tables are
+     * dropped again according to the cleanup policy.
+     *
+     * @param topicRequest an already {@link TopicRequest#sanitize() sanitized} request
+     * @throws TopicInvalidException if the name has characters other than letters, digits and underscores
+     * @throws UserNotFoundException if no user has this tenant id
+     * @throws TopicConflictException if the user already has this topic, or any user has a soft-deleted
+     *         topic with this name
+     * @throws TopicGenericException if creating the tables or the metadata fails
+     */
     public void createTopic(String topicName, TopicRequest topicRequest, String tenantId) {
 
         if (!topicName.matches("[a-zA-Z0-9_]+"))
@@ -84,6 +103,10 @@ public class TopicManagerService {
         }
     }
 
+    /**
+     * Builds the partition hypertables for the topic type. Unknown types build nothing. A builder that
+     * fails part-way drops the partitions it already made before rethrowing.
+     */
     private void createPhysicalPartitions(String topicName, Integer count, Integer retention, String type) {
         BasePartitionBuilder partitionBuilder;
 
@@ -99,6 +122,10 @@ public class TopicManagerService {
         partitionBuilder.build(datastoreTemplate);
     }
 
+    /**
+     * Saves a new metadata row for the topic. The request's retention is not copied, so the row keeps
+     * the entity default of 168 hours.
+     */
     private void createTopicMetadata(String topicName, TopicRequest topicRequest, UUID userId) {
 
         TopicMetadata topicMetadata = TopicMetadata.builder()
@@ -121,6 +148,19 @@ public class TopicManagerService {
         topicMetadataRepository.save(topicMetadata);
     }
 
+    /**
+     * Soft-deletes a topic according to its cleanup policy.
+     *
+     * The metadata is removed first ({@code compact} topics are copied to {@code deleted_topic_metadata}),
+     * then the physical cleanup runs: {@code delete} drops every partition table, {@code compact} only
+     * drops the timestamp index and keeps the data. If the physical step fails, the metadata row is
+     * recreated with a new id.
+     *
+     * @throws TopicInvalidException if the name is invalid or reserved
+     * @throws UserNotFoundException if no user has this tenant id
+     * @throws TopicNotFoundException if the user has no live topic with this name
+     * @throws TopicGenericException if removing metadata or partition tables fails
+     */
     public void deleteTopic(String topicName, String tenantId) {
         if (!topicName.matches("[a-zA-Z0-9_]+") || reservedTables.contains(topicName)) {
             throw new TopicInvalidException("Invalid table name: " + topicName);
@@ -151,6 +191,19 @@ public class TopicManagerService {
 
     }
 
+    /**
+     * Deletes a topic without keeping any metadata.
+     *
+     * For a live topic, the metadata row is deleted and the physical cleanup follows its cleanup policy,
+     * so a {@code compact} topic's tables are kept. Without a live topic, all soft-deleted entries with this
+     * name (of any user) are removed and their partition tables dropped, using the largest partition count
+     * among them. Nothing is restored if dropping the tables fails.
+     *
+     * @throws TopicInvalidException if the name is invalid or reserved
+     * @throws UserNotFoundException if no user has this tenant id
+     * @throws TopicNotFoundException if there is neither a live nor a soft-deleted topic with this name
+     * @throws TopicGenericException if removing metadata or partition tables fails
+     */
     public void hardDeleteTopic(String topicName, String tenantId) {
         if (!topicName.matches("[a-zA-Z0-9_]+") || reservedTables.contains(topicName)) {
             throw new TopicInvalidException("Invalid table name: " + topicName);
@@ -199,6 +252,10 @@ public class TopicManagerService {
 
     }
 
+    /**
+     * Removes the metadata row. A {@code compact} topic is first copied to {@code deleted_topic_metadata};
+     * a topic with any other policy than {@code delete} or {@code compact} is left untouched.
+     */
     private void deleteTopicMetadata(TopicMetadata topicMetadata) {
         if(Objects.equals(topicMetadata.getCleanupPolicy(), "delete"))
             topicMetadataRepository.deleteById(topicMetadata.getId());
@@ -208,6 +265,10 @@ public class TopicManagerService {
         }
     }
 
+    /**
+     * Drops what the cleanup policy says to drop for partitions {@code 0..partitions-1}: the tables for
+     * {@code delete}, only the {@code _timestamp_idx} index for {@code compact}. Missing objects are ignored.
+     */
     private void deletePhysicalPartitions(String topicName, Integer partitions, String cleanupPolicy) {
 
         if(Objects.equals(cleanupPolicy, "delete")) {
@@ -225,6 +286,12 @@ public class TopicManagerService {
         }
     }
 
+    /**
+     * Returns a user's live topic.
+     *
+     * @throws UserNotFoundException if no user has this tenant id
+     * @throws TopicNotFoundException if the user has no live topic with this name
+     */
     public TopicMetadata getTopic(String topicName, String tenantId) {
 
         Optional<TopicUser> topicUser = topicUserRepository.findByTenantId(tenantId);
@@ -238,6 +305,11 @@ public class TopicManagerService {
         return topicMetadata.get();
     }
 
+    /**
+     * Returns the user's live topics; soft-deleted topics are not included.
+     *
+     * @throws UserNotFoundException if no user has this tenant id
+     */
     public List<TopicMetadata> listTopics(String tenantId) {
         Optional<TopicUser> topicUser = topicUserRepository.findByTenantId(tenantId);
         if(topicUser.isEmpty())

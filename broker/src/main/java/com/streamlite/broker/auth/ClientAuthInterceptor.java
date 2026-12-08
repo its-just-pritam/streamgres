@@ -16,6 +16,19 @@ import java.util.Base64;
 import java.util.Optional;
 import java.util.stream.Collectors;
 
+/**
+ * Authenticates REST requests by an RSA signature made with the tenant's private key.
+ *
+ * The client sends three headers: {@code X-Tenant-Id}, {@code X-Timestamp} (any string;
+ * it is only signed, not checked for freshness) and {@code X-Signature}, the base64
+ * SHA256withRSA signature of the canonical string
+ * <pre>tenantId|timestamp|METHOD|requestURI|base64(sha256(body))</pre>
+ * The request URI excludes the query string, and the body is read as text with line breaks
+ * removed before hashing. The signature is verified against the tenant's
+ * {@link TopicUser#getPublicKeyPem() registered public key}.
+ *
+ * Which paths are protected is decided in {@link WebConfig}.
+ */
 @Component
 public class ClientAuthInterceptor implements HandlerInterceptor {
 
@@ -27,6 +40,18 @@ public class ClientAuthInterceptor implements HandlerInterceptor {
         this.topicUserRepository = topicUserRepository;
     }
 
+    /**
+     * Lets the request through only if its signature verifies.
+     *
+     * Responds 401 when any of the three headers is missing or the signature does not match.
+     * An unknown tenant raises {@link UserNotFoundException} instead of a 401. A malformed
+     * signature (not base64) or stored key also surfaces as an exception, not a 401. Nothing
+     * is stored on the request for the handler, and the body reader is consumed, so a handler
+     * cannot read the body again.
+     *
+     * @return {@code true} to continue to the handler, {@code false} once an error was sent
+     * @throws UserNotFoundException if no user has the given tenant id
+     */
     @Override
     public boolean preHandle(HttpServletRequest request, HttpServletResponse response, Object handler) throws Exception {
 
@@ -55,6 +80,11 @@ public class ClientAuthInterceptor implements HandlerInterceptor {
         return true;
     }
 
+    /**
+     * Builds {@code clientId|timestamp|METHOD|requestURI|bodyHash}, where the body hash is the
+     * base64 SHA-256 of the body's lines joined without separators, encoded in the platform
+     * default charset. An empty body hashes the empty string.
+     */
     private String buildCanonicalString(HttpServletRequest req, String timestamp, String clientId) throws Exception {
 
         String body = req.getReader().lines().collect(Collectors.joining());
@@ -64,6 +94,11 @@ public class ClientAuthInterceptor implements HandlerInterceptor {
         return clientId + "|" + timestamp + "|" + req.getMethod() + "|" + req.getRequestURI() + "|" + bodyHash;
     }
 
+    /**
+     * Checks a base64 SHA256withRSA (PKCS#1 v1.5) signature over {@code data}.
+     *
+     * @throws IllegalArgumentException if {@code signatureBase64} is not valid base64
+     */
     private boolean verifySignature(PublicKey pub, String data, String signatureBase64) throws Exception {
 
         Signature sig = Signature.getInstance("SHA256withRSA");

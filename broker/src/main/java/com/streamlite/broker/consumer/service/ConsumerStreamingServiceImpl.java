@@ -14,6 +14,8 @@ import com.streamlite.broker.grpc.*;
 import com.streamlite.broker.topic.exception.TopicNotFoundException;
 import com.streamlite.broker.user.exception.UserNotFoundException;
 import io.grpc.StatusRuntimeException;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.MeterRegistry;
 import io.grpc.protobuf.StatusProto;
 import io.grpc.stub.StreamObserver;
 import lombok.extern.slf4j.Slf4j;
@@ -28,6 +30,14 @@ import java.util.stream.Collectors;
 
 import static com.streamlite.broker.consumer.ConsumerConnections.*;
 
+/**
+ * gRPC consumer streaming service: consumer group membership, partition assignment and message delivery.
+ *
+ * Clients {@code join} a group to get one session per assigned partition, then use that session to
+ * {@code listen} for messages, {@code ack} offsets and {@code pulse} to stay alive. Assignments live only
+ * in {@link com.streamlite.broker.consumer.ConsumerConnections}; committed offsets are persisted through
+ * {@link ConsumerService}. Delivery is at-least-once: messages are re-sent until acknowledged.
+ */
 @Slf4j
 @GrpcService
 public class ConsumerStreamingServiceImpl extends ConsumerStreamingServiceGrpc.ConsumerStreamingServiceImplBase {
@@ -35,6 +45,17 @@ public class ConsumerStreamingServiceImpl extends ConsumerStreamingServiceGrpc.C
     @Autowired
     private ConsumerService consumerService;
 
+    @Autowired
+    private MeterRegistry meterRegistry;
+
+    /**
+     * Adds an instance to a consumer group and rebalances all of the group's partitions across its instances.
+     *
+     * Every existing session is invalidated, so other instances learn of the rebalance through a failed
+     * pulse or ack and must {@code refresh}. Streams one assignment per partition given to the calling
+     * instance (possibly none), then completes. If the group is already rebalancing, streams a single
+     * message with status {@code REBALANCING} and no partition, and the client should retry.
+     */
     @Override
     public void join(RpcConsumerMetadata request, StreamObserver<PartitionAssignmentMetadata> responseObserver) {
 
@@ -85,6 +106,12 @@ public class ConsumerStreamingServiceImpl extends ConsumerStreamingServiceGrpc.C
         consumerStateMap.put(consumerStatusKey, ConsumerState.ACTIVE);
     }
 
+    /**
+     * Returns the calling instance's current partition assignments without rebalancing.
+     *
+     * Used by instances whose sessions were invalidated by another instance's join. If the group is not
+     * {@code ACTIVE}, streams a single message carrying the group's status and no partition.
+     */
     @Override
     public void refresh(RpcConsumerMetadata request, StreamObserver<PartitionAssignmentMetadata> responseObserver) {
 
@@ -133,6 +160,19 @@ public class ConsumerStreamingServiceImpl extends ConsumerStreamingServiceGrpc.C
     }
 
 
+    /**
+     * Computes a fresh partition-to-instance assignment for a consumer group, including the joining instance.
+     *
+     * Partitions are spread round-robin by {@code partitionId % instanceCount}. Instances keep their
+     * session ids where possible: a session is reused only if its heartbeat has not timed out, otherwise
+     * a new UUID is issued. Instances whose sessions all timed out still receive partitions. Each
+     * assignment's timeout is the instance's largest known timeout, with a floor of 300 seconds.
+     *
+     * Side effect: removes all of the group's old sessions from {@code activeSessions} and registers the
+     * new ones.
+     *
+     * @return partition id to its new assignment
+     */
     private Map<Integer, LivePartition> balancePartitions(
             RpcConsumerMetadata request,
             LiveConsumerGroup liveConsumerGroup,
@@ -213,6 +253,13 @@ public class ConsumerStreamingServiceImpl extends ConsumerStreamingServiceGrpc.C
     }
 
 
+    /**
+     * Streams messages for a session in response to heartbeats.
+     *
+     * Each heartbeat triggers one read of up to 10 messages after the partition's committed offset, which
+     * are pushed to the client. Since reading does not advance the offset, unacknowledged messages are
+     * delivered again on the next heartbeat. Heartbeats for unknown sessions are ignored silently.
+     */
     @Override
     public StreamObserver<Heartbeat> listen(StreamObserver<StreamgresMessage> responseObserver) {
 
@@ -229,7 +276,7 @@ public class ConsumerStreamingServiceImpl extends ConsumerStreamingServiceGrpc.C
                             .stream()
                             .map(partitionMessageDto -> StreamgresMessage.newBuilder()
                                     .setMessage(ByteString.copyFrom(partitionMessageDto.getMsgValue().getBytes()))
-                                    .setKey(partitionMessageDto.getMsgKey())
+                                    .setKey(Optional.ofNullable(partitionMessageDto.getMsgKey()).orElse(""))
                                     .setOffset(partitionMessageDto.getOffset())
                                     .setPartition(livePartition.getPartition())
                                     .setTimestamp(Timestamp.newBuilder()
@@ -240,6 +287,14 @@ public class ConsumerStreamingServiceImpl extends ConsumerStreamingServiceGrpc.C
                             .toList();
 
                     streamgresMessageList.forEach(responseObserver::onNext);
+                    if (!streamgresMessageList.isEmpty())
+                        Counter.builder("streamgres.messages.delivered")
+                                .description("Messages sent to consumers")
+                                .tag("user", livePartition.getUser())
+                                .tag("topic", livePartition.getTopic())
+                                .tag("consumer_group", livePartition.getConsumer())
+                                .register(meterRegistry)
+                                .increment(streamgresMessageList.size());
                 }
             }
 
@@ -256,6 +311,16 @@ public class ConsumerStreamingServiceImpl extends ConsumerStreamingServiceGrpc.C
         };
     }
 
+    /**
+     * Receives offset acknowledgements and replies with whether the session is still valid.
+     *
+     * If the session is gone, replies {@code connected=false}. If the ack's partition matches the session's
+     * assignment, commits the offset (never moving backwards), refreshes the heartbeat and replies
+     * {@code connected=true}. If it names a different partition, flushes the offset to that partition only
+     * if this session still owns it, and replies {@code connected=false} to prompt a refresh.
+     *
+     * Note that the response stream is completed after the first acknowledgement.
+     */
     @Override
     public StreamObserver<Acknowledgement> ack(StreamObserver<HealthStatus> responseObserver) {
         return new StreamObserver<>() {
@@ -310,6 +375,7 @@ public class ConsumerStreamingServiceImpl extends ConsumerStreamingServiceGrpc.C
         };
     }
 
+    /** Heartbeat: keeps a session alive by refreshing its last-updated time. Replies whether the session still exists. */
     @Override
     public void pulse(Heartbeat request, StreamObserver<HealthStatus> responseObserver) {
 
@@ -328,6 +394,16 @@ public class ConsumerStreamingServiceImpl extends ConsumerStreamingServiceGrpc.C
         responseObserver.onCompleted();
     }
 
+    /**
+     * Removes an instance from a consumer group.
+     *
+     * Rather than reassigning only the leaving instance's partitions, this drops every session in the
+     * group; the remaining instances see a failed pulse and must {@code join} again. Committed offsets
+     * are untouched. If the group is rebalancing, blocks the calling thread for up to three 10-second
+     * retries before failing.
+     *
+     * @throws RuntimeException if the group is still rebalancing after the retries
+     */
     @Override
     public void leave(RpcConsumerMetadata request, StreamObserver<HealthStatus> responseObserver) {
 
@@ -355,12 +431,13 @@ public class ConsumerStreamingServiceImpl extends ConsumerStreamingServiceGrpc.C
                 .setConnected(false)
                 .build();
         consumerStateMap.put(consumerStatusKey, ConsumerState.REBALANCING);
-        activeSessions.remove(request.getInstanceId());
 
         // Return if live user not found
         if(!activeUsers.containsKey(request.getUser())) {
             responseObserver.onNext(status);
             responseObserver.onCompleted();
+            consumerStateMap.put(consumerStatusKey, ConsumerState.IDLE);
+            return;
         }
         LiveUser liveUser = activeUsers.get(request.getUser());
 
@@ -368,6 +445,8 @@ public class ConsumerStreamingServiceImpl extends ConsumerStreamingServiceGrpc.C
         if(!liveUser.getTopics().containsKey(request.getTopic())) {
             responseObserver.onNext(status);
             responseObserver.onCompleted();
+            consumerStateMap.put(consumerStatusKey, ConsumerState.IDLE);
+            return;
         }
         LiveTopic liveTopic = liveUser.getTopics().get(request.getTopic());
 
@@ -375,6 +454,8 @@ public class ConsumerStreamingServiceImpl extends ConsumerStreamingServiceGrpc.C
         if(!liveTopic.getConsumerGroups().containsKey(request.getConsumerGroup())) {
             responseObserver.onNext(status);
             responseObserver.onCompleted();
+            consumerStateMap.put(consumerStatusKey, ConsumerState.IDLE);
+            return;
         }
         LiveConsumerGroup liveConsumerGroup = liveTopic.getConsumerGroups().get(request.getConsumerGroup());
 
@@ -392,6 +473,7 @@ public class ConsumerStreamingServiceImpl extends ConsumerStreamingServiceGrpc.C
         consumerStateMap.put(consumerStatusKey, ConsumerState.IDLE);
     }
 
+    /** Translates missing tenant, topic and consumer group errors into gRPC {@code NOT_FOUND} statuses. */
     @GrpcAdvice
     public static class GlobalGrpcExceptionHandler {
 

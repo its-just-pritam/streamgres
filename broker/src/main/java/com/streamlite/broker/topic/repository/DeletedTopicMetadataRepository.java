@@ -11,12 +11,22 @@ import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
+/**
+ * Access to soft-deleted {@code compact} topics in {@code deleted_topic_metadata}.
+ *
+ * Lookups are by topic name only, across all users.
+ */
 @Repository
 public interface DeletedTopicMetadataRepository extends JpaRepository<DeletedTopicMetadata, UUID> {
 
+    /**
+     * Finds the soft-deleted entry for a topic name, for any user. Expects at most one row; Spring Data
+     * throws if several match.
+     */
     @Query("select t from DeletedTopicMetadata t where t.topicName = :topicName")
     Optional<DeletedTopicMetadata> findOneByTopicName(@Param("topicName") String topicName);
 
+    /** Returns every soft-deleted entry for a topic name, for any user. */
     @Query("select t from DeletedTopicMetadata t where t.topicName = :topicName")
     List<DeletedTopicMetadata> findByTopicName(@Param("topicName") String topicName);
 

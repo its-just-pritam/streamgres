@@ -10,9 +10,11 @@ import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
+/** Access to {@link ConsumerMetadata} rows: one row per (tenant, topic, consumer group, partition). */
 @Repository
 public interface ConsumerMetadataRepository extends JpaRepository<ConsumerMetadata, UUID> {
 
+    /** Returns every partition row of a consumer group; empty if the group does not exist. */
     @Query("select c from ConsumerMetadata c where c.userId = :userId and c.topicId = :topicId and c.name = :name")
     List<ConsumerMetadata> findByUserIdAndTopicIdAndName(
             @Param("userId") UUID userId,
@@ -20,6 +22,7 @@ public interface ConsumerMetadataRepository extends JpaRepository<ConsumerMetada
             @Param("name") String name
     );
 
+    /** Returns the row holding a consumer group's committed offset on a single partition. */
     @Query("""
             select c from ConsumerMetadata c
             where c.userId = :userId and c.topicId = :topicId and c.name = :name and c.partitionId = :partitionId""")
@@ -30,6 +33,7 @@ public interface ConsumerMetadataRepository extends JpaRepository<ConsumerMetada
             @Param("partitionId") Integer partitionId
     );
 
+    /** Returns the partition rows of every consumer group on a topic. */
     @Query("select c from ConsumerMetadata c where c.userId = :userId and c.topicId = :topicId")
     List<ConsumerMetadata> findByUserIdAndTopicId(
             @Param("userId") UUID userId,

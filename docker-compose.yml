@@ -45,6 +45,14 @@ services:
       - "8080:8080"
       - "9090:9090"
 
+  ui:
+    build: ./ui
+    container_name: streamgres-ui
+    depends_on:
+      - broker
+    ports:
+      - "3001:80"
+
   prometheus:
     image: prom/prometheus
     container_name: prometheus

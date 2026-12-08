@@ -8,6 +8,7 @@ import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Optional;
 
+/** Reader for unrecognised partition types; always returns an empty page. */
 @Slf4j
 public class NullPartitionReader extends BasePartitionReader {
 

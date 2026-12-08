@@ -3,8 +3,22 @@ package com.streamlite.broker.partition.builder;
 import java.util.ArrayList;
 import java.util.HashMap;
 
+/**
+ * Builds partitions for the classic (append-only log) topic type.
+ *
+ * Each table holds {@code msg_offset} (a {@code BIGSERIAL} giving the per-partition offset),
+ * {@code timestamp}, binary {@code msg_key}/{@code msg_value}, JSONB {@code msg_headers} and
+ * {@code created_at}, with primary key {@code (msg_offset, timestamp)} and an index on
+ * {@code timestamp}. Consumers read it strictly in offset order. Unlike the distinct type there
+ * is no {@code msg_key} index, and unlike the priority type there is no {@code priority} column.
+ */
 public class ClassicPartitionBuilder extends BasePartitionBuilder {
 
+    /**
+     * Prepares the DDL for {@code count} partitions; nothing runs until {@link #build}.
+     *
+     * @param retention hours; passed to a one-off {@code drop_chunks} call at creation time
+     */
     public ClassicPartitionBuilder(String topicName, Integer count, Integer retention) {
 
         builderQueries = new HashMap<>();

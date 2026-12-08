@@ -12,6 +12,10 @@ import com.streamlite.broker.topic.repository.TopicMetadataRepository;
 import com.streamlite.broker.user.exception.UserNotFoundException;
 import com.streamlite.broker.user.model.TopicUser;
 import com.streamlite.broker.user.repository.TopicUserRepository;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.MeterRegistry;
 import jakarta.transaction.Transactional;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -19,8 +23,10 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 
 import java.util.*;
-import java.util.stream.Collectors;
 
+/**
+ * Writes produced messages into a topic's partition tables.
+ */
 @Slf4j
 @Service
 public class TopicIngestionService {
@@ -28,6 +34,8 @@ public class TopicIngestionService {
     private final JdbcTemplate datastoreTemplate;
     private final TopicMetadataRepository topicMetadataRepository;
     private final TopicUserRepository topicUserRepository;
+    private final MeterRegistry meterRegistry;
+    private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
 
     public TopicIngestionService(
             @Autowired
@@ -35,12 +43,32 @@ public class TopicIngestionService {
             @Autowired
             TopicMetadataRepository topicMetadataRepository,
             @Autowired
-            TopicUserRepository topicUserRepository) {
+            TopicUserRepository topicUserRepository,
+            @Autowired
+            MeterRegistry meterRegistry) {
+        this.meterRegistry = meterRegistry;
         this.datastoreTemplate = datastoreTemplate;
         this.topicMetadataRepository = topicMetadataRepository;
         this.topicUserRepository = topicUserRepository;
     }
 
+    /**
+     * Routes each message to a partition and writes the batch.
+     *
+     * The partition is a hash of the message key modulo the partition count, so equal keys keep their
+     * order within one partition; messages without a key go to a random partition. Each partition gets
+     * one batch insert, retried up to three more times on failure. The datastore {@link JdbcTemplate}
+     * uses the same data source as JPA, so all partition writes join this method's transaction and a
+     * failure rolls back the whole batch. Since PostgreSQL aborts a transaction after a failed statement,
+     * the retries only help with failures that happen before a statement reaches the database. On success
+     * the {@code streamgres.messages.ingested} counter, tagged by user and topic, grows by the batch size.
+     *
+     * @param topicIngestionRequestList sanitized messages
+     * @throws UserNotFoundException if no user has this tenant id
+     * @throws TopicNotFoundException if the user has no live topic with this name
+     * @throws PartitionIngestionException if a partition still fails after all retries
+     * @throws IllegalArgumentException if headers cannot be serialized
+     */
     @Transactional(rollbackOn = PartitionIngestionException.class)
     public void ingest(String tenantId, String topicName, List<TopicIngestionRequest> topicIngestionRequestList) {
 
@@ -83,18 +111,30 @@ public class TopicIngestionService {
             partitionIngestion.ingest(datastoreTemplate, 3);
         }
 
+        Counter.builder("streamgres.messages.ingested")
+                .description("Messages written to topic partitions")
+                .tag("user", tenantId)
+                .tag("topic", topicName)
+                .register(meterRegistry)
+                .increment(topicIngestionRequestList.size());
+
     }
 
+    /**
+     * Serializes message headers to a JSON object for the {@code msg_headers} JSONB column.
+     *
+     * @return the JSON text, or {@code null} when there are no headers
+     * @throws IllegalArgumentException if serialization fails
+     */
     public static String convertMapToJson(Map<String, String> headers) {
         if(headers == null)
             return null;
 
-        return "{" +
-                headers.entrySet()
-                        .stream()
-                        .map(e -> "\"" + e.getKey() + "\":\"" + e.getValue() + "\"")
-                        .collect(Collectors.joining(",")) +
-                "}";
+        try {
+            return OBJECT_MAPPER.writeValueAsString(headers);
+        } catch (JsonProcessingException e) {
+            throw new IllegalArgumentException("Invalid message headers", e);
+        }
     }
 
 

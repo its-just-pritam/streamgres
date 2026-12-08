@@ -3,8 +3,21 @@ package com.streamlite.broker.partition.builder;
 import java.util.ArrayList;
 import java.util.HashMap;
 
+/**
+ * Builds partitions for the distinct (latest value per key) topic type.
+ *
+ * The schema is the same as the classic type plus an index on {@code msg_key}. All writes are
+ * still stored; deduplication happens at read time in
+ * {@link com.streamlite.broker.partition.reading.DistinctPartitionReader}, which returns only
+ * the newest message per key, and the key index supports that lookup.
+ */
 public class DistinctPartitionBuilder extends BasePartitionBuilder {
 
+    /**
+     * Prepares the DDL for {@code count} partitions; nothing runs until {@link #build}.
+     *
+     * @param retention hours; passed to a one-off {@code drop_chunks} call at creation time
+     */
     public DistinctPartitionBuilder(String topicName, Integer count, Integer retention) {
 
         builderQueries = new HashMap<>();

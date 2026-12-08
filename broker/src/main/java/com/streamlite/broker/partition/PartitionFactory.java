@@ -4,8 +4,23 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 
+/**
+ * Legacy generator for the DDL of a topic's partition tables.
+ *
+ * Superseded by the {@link com.streamlite.broker.partition.builder.BasePartitionBuilder} family,
+ * which also supports rollback; topic creation no longer calls this class. Its {@code "basic"}
+ * schema is the same as the classic partition schema.
+ */
 public class PartitionFactory {
 
+    /**
+     * Returns the SQL statements that create every partition table of a topic, in execution order.
+     *
+     * @param type partition type; only {@code "basic"} is recognised
+     * @param count number of partitions, named {@code <topicName>_partition_<n>} for n in 0..count-1
+     * @param retention retention window in hours
+     * @return four statements per partition, or an empty list for any other type
+     */
     public static List<String> buildConsumerQueries(String type, String topicName, Integer count, Integer retention) {
         if(Objects.equals(type, "basic"))
             return generateBasicPartitionQueries(topicName,count,retention);
@@ -13,6 +28,10 @@ public class PartitionFactory {
             return List.of();
     }
 
+    /**
+     * Builds, per partition, the table, a {@code timestamp} index, the hypertable conversion and a
+     * one-off {@code drop_chunks} call for data older than {@code retention} hours.
+     */
     private static List<String> generateBasicPartitionQueries(String topicName, Integer count, Integer retention) {
 
         List<String> queries = new ArrayList<>();

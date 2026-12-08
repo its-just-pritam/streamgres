@@ -13,6 +13,13 @@ import java.time.OffsetDateTime;
 import java.util.Arrays;
 import java.util.UUID;
 
+/**
+ * A soft-deleted {@code compact} topic, kept in {@code deleted_topic_metadata}.
+ *
+ * Its partition tables and data are kept, but it no longer appears as a topic. While a row exists the
+ * name cannot be reused for a new topic, by any user, until the topic is hard-deleted. Fields mirror
+ * {@link TopicMetadata}.
+ */
 @Entity
 @Table(name = "deleted_topic_metadata")
 @Getter
@@ -67,6 +74,7 @@ public class DeletedTopicMetadata {
     @Column(name = "tags", columnDefinition = "text[]")
     private String[] tags;
 
+    /** Time of the soft delete, not of the original topic creation. */
     @CreationTimestamp
     @Column(name = "created_at", columnDefinition = "timestamptz default now()")
     private OffsetDateTime createdAt;
