@@ -28,6 +28,9 @@ message RpcConsumerMetadata {
   string consumer_group = 3;
   string instance_id = 4;
   int64 timeout = 5;
+  // Most messages one listen heartbeat returns for each of this instance's sessions: 1 to 100,
+  // or 0 (unset) for the default of 10. Set on join; refresh and leave ignore it.
+  int32 batch_size = 6;
 }
 
 message PartitionAssignmentMetadata {

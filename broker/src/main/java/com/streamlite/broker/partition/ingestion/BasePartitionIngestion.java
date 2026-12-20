@@ -1,35 +1,49 @@
 package com.streamlite.broker.partition.ingestion;
 
 import com.streamlite.broker.partition.exception.PartitionIngestionException;
-import lombok.extern.slf4j.Slf4j;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.scheduling.annotation.Async;
 
 import java.util.List;
-import java.util.Map;
-import java.util.concurrent.atomic.AtomicInteger;
-import java.util.stream.Collectors;
 
-@Slf4j
+/**
+ * Writes a batch of messages to one partition table.
+ *
+ * Instances are built per partition by
+ * {@link com.streamlite.broker.partition.ingestion.factory.PartitionIngestionFactory}. Subclasses
+ * either fill {@link #ingestionQueries} with ready-to-run SQL or override {@link #execute}.
+ */
 public abstract class BasePartitionIngestion {
 
+    /** Complete SQL statements run by the default {@link #execute}; unused when it is overridden. */
     protected List<String> ingestionQueries;
 
-    public void ingest(JdbcTemplate datastoreTemplate, Integer retryLimit) {
-
-        if(retryLimit < 0)
-            throw new PartitionIngestionException("Failed to ingest message");
-
+    /**
+     * Writes the batch once, in the caller's transaction.
+     *
+     * There is deliberately no retry here. The template shares JPA's data source, so these statements
+     * join the caller's transaction, and PostgreSQL rejects every statement in a transaction after one
+     * has failed ("current transaction is aborted"): a retry inside the same transaction cannot succeed.
+     * A failure is thrown so the caller rolls the whole batch back; retrying, if wanted, belongs around
+     * a new transaction.
+     *
+     * @throws PartitionIngestionException if the write fails, with the database error as its cause
+     */
+    public void ingest(JdbcTemplate datastoreTemplate) {
         try {
-            for(String query: ingestionQueries) {
-                datastoreTemplate.execute(query);
-            }
+            execute(datastoreTemplate);
         } catch (Exception e) {
-            log.error("Error ingesting: {}", e.getMessage(), e);
-            log.info("Retry attempts left: {}", retryLimit);
-            ingest(datastoreTemplate, retryLimit-1);
+            throw new PartitionIngestionException("Failed to write messages to a partition", e);
         }
+    }
 
+    /**
+     * Writes the messages to the partition. The default runs the prepared statements in
+     * {@link #ingestionQueries}; implementations can override it to bind values as parameters.
+     */
+    protected void execute(JdbcTemplate datastoreTemplate) {
+        for(String query: ingestionQueries) {
+            datastoreTemplate.execute(query);
+        }
     }
 
 }

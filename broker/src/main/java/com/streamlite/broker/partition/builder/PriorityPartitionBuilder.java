@@ -1,19 +1,29 @@
 package com.streamlite.broker.partition.builder;
 
 import java.util.ArrayList;
-import java.util.HashMap;
 
+/**
+ * Builds partitions for the priority topic type.
+ *
+ * The schema is the classic one plus an {@code INT priority} column (default 1) that is also part
+ * of the primary key {@code (msg_offset, priority, timestamp)}. Readers return higher-priority
+ * messages first instead of strict offset order; see
+ * {@link com.streamlite.broker.partition.reading.PriorityPartitionReader}.
+ */
 public class PriorityPartitionBuilder extends BasePartitionBuilder {
 
-    public PriorityPartitionBuilder(String topicName, Integer count, Integer retention) {
-
-        builderQueries = new HashMap<>();
-        rollbackQueries = new HashMap<>();
+    /**
+     * Prepares the DDL for {@code count} partitions; nothing runs until {@link #build}.
+     *
+     * @param tablePrefix schema-qualified topic name ({@link com.streamlite.broker.partition.PartitionTables#prefix})
+     * @param retention hours; chunks older than this are dropped by a TimescaleDB retention policy
+     */
+    public PriorityPartitionBuilder(String tablePrefix, Integer count, Integer retention) {
 
         for(int partition=0; partition<count; ++partition) {
-            String partitionName = topicName + "_" + "partition" + "_" + partition;
+            String partitionName = tablePrefix + "_" + "partition" + "_" + partition;
             String tableQuery = String.format("""
-                    CREATE TABLE IF NOT EXISTS %s (
+                    CREATE TABLE %s (
                         msg_offset      BIGSERIAL NOT NULL,
                         priority        INT NOT NULL DEFAULT 1,
                         timestamp       TIMESTAMPTZ NOT NULL,
@@ -31,7 +41,7 @@ public class PriorityPartitionBuilder extends BasePartitionBuilder {
                     SELECT create_hypertable('%s', 'timestamp');
                 """, partitionName);
             String retentionQuery = String.format("""
-                    SELECT drop_chunks('%s', INTERVAL '%d hours');
+                    SELECT add_retention_policy('%s', INTERVAL '%d hours');
                 """, partitionName, retention);
 
             builderQueries.put(partition, new ArrayList<>());
@@ -39,13 +49,6 @@ public class PriorityPartitionBuilder extends BasePartitionBuilder {
             builderQueries.get(partition).add(indexQuery);
             builderQueries.get(partition).add(hyperTableQuery);
             builderQueries.get(partition).add(retentionQuery);
-        }
-
-        for (int partition=0; partition<count; ++partition) {
-            String partitionName = topicName + "_" + "partition" + "_" + partition;
-            String tableDropQuery = String.format("DROP TABLE IF EXISTS %s;", partitionName);
-            rollbackQueries.put(partition, new ArrayList<>());
-            rollbackQueries.get(partition).add(tableDropQuery);
         }
 
     }

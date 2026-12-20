@@ -38,6 +38,15 @@ services:
       DATASTORE_DB: streamlite_metadata
       DATASTORE_USER: postgres
       DATASTORE_PASSWORD: password
+      # Console login. Local development values: change both for anything shared.
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-admin123}
+      AUTH_JWT_SECRET: ${AUTH_JWT_SECRET:-local-dev-only-change-me-0123456789abcdef}
+      # true: gRPC consumers must send their client secret (x-client-secret); false: allowed, logged
+      GRPC_AUTH_REQUIRED: ${GRPC_AUTH_REQUIRED:-true}
+      # How long a gRPC connection lives before clients must reconnect (and resend their secret), and the grace for open calls
+      GRPC_MAX_CONNECTION_AGE: ${GRPC_MAX_CONNECTION_AGE:-1h}
+      GRPC_MAX_CONNECTION_AGE_GRACE: ${GRPC_MAX_CONNECTION_AGE_GRACE:-1m}
+      PROMETHEUS_URL: ${PROMETHEUS_URL:-http://prometheus:9090}   # history for the console's Performance page
     depends_on:
       datastore:
         condition: service_healthy
@@ -45,13 +54,27 @@ services:
       - "8080:8080"
       - "9090:9090"
 
+  ui:
+    build:
+      context: ./ui
+      additional_contexts:
+        docs: ./docs
+    container_name: streamgres-ui
+    depends_on:
+      - broker
+    ports:
+      - "3001:80"
+
   prometheus:
     image: prom/prometheus
     container_name: prometheus
     volumes:
       - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus_data:/prometheus   # metric history survives a rebuild
     command:
       - "--config.file=/etc/prometheus/prometheus.yml"
+      - "--storage.tsdb.path=/prometheus"
+      - "--storage.tsdb.retention.time=30d"
     ports:
       - "9091:9090"
     depends_on:
@@ -60,6 +83,12 @@ services:
   grafana:
     image: grafana/grafana
     container_name: grafana
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro   # Prometheus data source and dashboard loader
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro   # the Streamgres dashboards, as JSON
+      - grafana_data:/var/lib/grafana                          # users, preferences and hand-made dashboards
+    environment:
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/overview.json
     ports:
       - "3000:3000"
     depends_on:
@@ -67,3 +96,5 @@ services:
 
 volumes:
    tsdb_data:
+   prometheus_data:
+   grafana_data:

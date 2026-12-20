@@ -1,0 +1,1433 @@
+openapi: 3.1.0
+info:
+  title: Streamgres Broker REST API
+  description: |-
+    REST API of the Streamgres broker: produce messages, manage topics and consumer groups, and the read/inspect endpoints used by the web console.
+
+    Message consumption (join, listen, ack, leave) is served over gRPC on port 9090 and is not described here.
+
+    Error bodies: the Ingestion, Topics and Consumer groups endpoints return the error message as plain text; the web-console endpoints return `{"error": "<message>"}`.
+  license:
+    name: See LICENSE in the repository
+  version: v1
+servers:
+- url: http://localhost:8080
+  description: Local broker (docker compose)
+tags:
+- name: Ingestion
+  description: Produce messages to a topic
+- name: Topics
+  description: "Create, inspect and delete topics"
+- name: Consumer groups
+  description: "Create, inspect and delete consumer groups and their committed offsets"
+- name: Platform (web console)
+  description: Read models and offset management used by the web console
+- name: Live consumer (web console)
+  description: Consume a group from the browser over Server-Sent Events
+paths:
+  /user/{tenantId}/topic/{topicName}:
+    get:
+      tags:
+      - Topics
+      summary: Get a topic
+      description: Returns the topic's configuration. Soft-deleted topics are not
+        found.
+      operationId: getTopic
+      parameters:
+      - name: tenantId
+        in: path
+        description: Tenant id
+        required: true
+        schema:
+          type: string
+      - name: topicName
+        in: path
+        description: Topic name
+        required: true
+        schema:
+          type: string
+      responses:
+        "200":
+          description: Topic metadata
+          content:
+            '*/*':
+              schema:
+                $ref: "#/components/schemas/TopicMetadata"
+        "404":
+          description: Unknown tenant or topic
+          content:
+            text/plain:
+              schema:
+                type: string
+    post:
+      tags:
+      - Topics
+      summary: Create a topic
+      description: Creates the topic and one TimescaleDB hypertable per partition.
+        Unset fields get their defaults.
+      operationId: createTopic
+      parameters:
+      - name: tenantId
+        in: path
+        description: Tenant id
+        required: true
+        schema:
+          type: string
+      - name: topicName
+        in: path
+        description: "Topic name: letters, digits and underscores only"
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TopicRequest"
+        required: true
+      responses:
+        "200":
+          description: Topic created
+          content:
+            text/plain:
+              schema:
+                type: string
+        "400":
+          description: "Invalid name, settings or JSON body, or the name is already\
+            \ used by a live or soft-deleted topic"
+          content:
+            text/plain:
+              schema:
+                type: string
+        "404":
+          description: Unknown tenant
+          content:
+            text/plain:
+              schema:
+                type: string
+        "500":
+          description: Creating the partition tables or the metadata failed
+          content:
+            text/plain:
+              schema:
+                type: string
+    delete:
+      tags:
+      - Topics
+      summary: Delete a topic
+      description: "Soft delete by default, following the topic's cleanup policy:\
+        \ `delete` drops the partition tables and metadata; `compact` keeps the data\
+        \ and moves the metadata aside, which reserves the name. With `hard=true`\
+        \ the metadata is removed outright, and if no live topic has the name, its\
+        \ soft-deleted entries and their tables are removed."
+      operationId: deleteTopic
+      parameters:
+      - name: tenantId
+        in: path
+        description: Tenant id
+        required: true
+        schema:
+          type: string
+      - name: topicName
+        in: path
+        description: Topic name
+        required: true
+        schema:
+          type: string
+      - name: hard
+        in: query
+        description: "Remove metadata without keeping it, and allow removing a soft-deleted\
+          \ topic"
+        required: false
+        schema:
+          type: boolean
+          default: false
+      responses:
+        "200":
+          description: Topic deleted
+          content:
+            text/plain:
+              schema:
+                type: string
+        "400":
+          description: Invalid or reserved name
+          content:
+            text/plain:
+              schema:
+                type: string
+        "404":
+          description: Unknown tenant or topic
+          content:
+            text/plain:
+              schema:
+                type: string
+        "500":
+          description: Dropping metadata or tables failed
+          content:
+            text/plain:
+              schema:
+                type: string
+  /user/{tenantId}/topic/{topicName}/consumer/{consumerName}:
+    get:
+      tags:
+      - Consumer groups
+      summary: Get a consumer group
+      description: Returns the group with its committed offset on each partition.
+      operationId: getConsumer
+      parameters:
+      - name: tenantId
+        in: path
+        description: Tenant id
+        required: true
+        schema:
+          type: string
+      - name: topicName
+        in: path
+        description: Topic name
+        required: true
+        schema:
+          type: string
+      - name: consumerName
+        in: path
+        description: Consumer group name
+        required: true
+        schema:
+          type: string
+      responses:
+        "200":
+          description: Consumer group
+          content:
+            '*/*':
+              schema:
+                $ref: "#/components/schemas/ConsumerResponseDto"
+        "404":
+          description: "Unknown tenant, topic or group"
+          content:
+            text/plain:
+              schema:
+                type: string
+    post:
+      tags:
+      - Consumer groups
+      summary: Create a consumer group
+      description: Creates the group with a committed offset of 0 on every partition
+        of the topic.
+      operationId: addConsumer
+      parameters:
+      - name: tenantId
+        in: path
+        description: Tenant id
+        required: true
+        schema:
+          type: string
+      - name: topicName
+        in: path
+        description: Topic name
+        required: true
+        schema:
+          type: string
+      - name: consumerName
+        in: path
+        description: Consumer group name
+        required: true
+        schema:
+          type: string
+      responses:
+        "200":
+          description: Group created
+          content:
+            text/plain:
+              schema:
+                type: string
+        "400":
+          description: The group already exists
+          content:
+            text/plain:
+              schema:
+                type: string
+        "404":
+          description: Unknown tenant or topic
+          content:
+            text/plain:
+              schema:
+                type: string
+    delete:
+      tags:
+      - Consumer groups
+      summary: Delete a consumer group
+      description: Deletes the group's committed offsets. Consumers connected over
+        gRPC are not disconnected.
+      operationId: deleteConsumer
+      parameters:
+      - name: tenantId
+        in: path
+        description: Tenant id
+        required: true
+        schema:
+          type: string
+      - name: topicName
+        in: path
+        description: Topic name
+        required: true
+        schema:
+          type: string
+      - name: consumerName
+        in: path
+        description: Consumer group name
+        required: true
+        schema:
+          type: string
+      responses:
+        "200":
+          description: Group deleted
+          content:
+            text/plain:
+              schema:
+                type: string
+        "404":
+          description: "Unknown tenant, topic or group"
+          content:
+            text/plain:
+              schema:
+                type: string
+  /user/{tenantId}/topic/{topicName}/consumer/{consumerName}/offsets:
+    post:
+      tags:
+      - Platform (web console)
+      summary: Reset committed offsets
+      description: "Moves the group's committed offsets to `earliest`, `latest` or\
+        \ a given `offset`, for one partition or all of them, and returns the group's\
+        \ new status. Only allowed while the group has no live members."
+      operationId: resetOffsets
+      parameters:
+      - name: tenantId
+        in: path
+        description: Tenant id
+        required: true
+        schema:
+          type: string
+      - name: topicName
+        in: path
+        description: Topic name
+        required: true
+        schema:
+          type: string
+      - name: consumerName
+        in: path
+        description: Consumer group name
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/OffsetResetRequest"
+            examples:
+              replay:
+                summary: Replay everything on all partitions
+                description: replay
+                value:
+                  position: earliest
+              seek:
+                summary: Seek partition 0 to offset 100
+                description: seek
+                value:
+                  partition: 0
+                  position: offset
+                  offset: 100
+        required: true
+      responses:
+        "200":
+          description: Offsets moved; the group's new status
+          content:
+            '*/*':
+              schema:
+                $ref: "#/components/schemas/GroupStatus"
+        "400":
+          description: Invalid position or offset
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: "Unknown tenant, topic, group or partition"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: The group has live members
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /user/{tenantId}/live/{instanceId}/stop:
+    post:
+      tags:
+      - Live consumer (web console)
+      summary: Stop a live consumer
+      description: "Closes the instance's event stream and leaves the group. `stopped:\
+        \ false` if no such stream is open on this broker."
+      operationId: liveStop
+      parameters:
+      - name: tenantId
+        in: path
+        description: Tenant id
+        required: true
+        schema:
+          type: string
+      - name: instanceId
+        in: path
+        description: Consumer instance id
+        required: true
+        schema:
+          type: string
+      responses:
+        "200":
+          description: Whether a stream was stopped
+          content:
+            application/json:
+              example:
+                stopped: true
+  /user/{tenantId}/live/ack:
+    post:
+      tags:
+      - Live consumer (web console)
+      summary: Acknowledge a live message
+      description: "Commits an offset for a live consumer opened with `autoAck=false`.\
+        \ `connected: false` means the session is gone or no longer owns the partition,\
+        \ i.e. a rebalance happened."
+      operationId: liveAck
+      parameters:
+      - name: tenantId
+        in: path
+        description: Tenant id
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LiveAckRequest"
+        required: true
+      responses:
+        "200":
+          description: Whether the session still owns the partition
+          content:
+            application/json:
+              example:
+                connected: true
+  /user/{tenantId}/ingest/{topicName}:
+    post:
+      tags:
+      - Ingestion
+      summary: Produce messages
+      description: "Appends a batch of messages to the topic. Each message is routed\
+        \ to a partition by hashing its key (a message without a key goes to a random\
+        \ partition). The whole batch is written in one transaction: on failure, none\
+        \ of it is stored. On `202` the messages are readable by consumers."
+      operationId: ingestMessage
+      parameters:
+      - name: tenantId
+        in: path
+        description: Tenant id
+        required: true
+        schema:
+          type: string
+      - name: topicName
+        in: path
+        description: Topic to produce to
+        required: true
+        schema:
+          type: string
+      requestBody:
+        description: Messages to produce
+        content:
+          application/json:
+            schema:
+              type: array
+              items:
+                $ref: "#/components/schemas/TopicIngestionRequest"
+            example:
+            - messageKey: order-42
+              message: "{\"status\":\"paid\"}"
+              headers:
+                source: checkout
+            - message: "no key, random partition"
+        required: true
+      responses:
+        "202":
+          description: Batch written
+        "400":
+          description: Body is not valid JSON
+          content:
+            text/plain:
+              schema:
+                type: string
+        "404":
+          description: Unknown tenant or topic
+          content:
+            text/plain:
+              schema:
+                type: string
+        "500":
+          description: "Write failed after retries, or a message is blank"
+          content:
+            text/plain:
+              schema:
+                type: string
+  /user/{tenantId}/topic/{topicName}/stats:
+    get:
+      tags:
+      - Platform (web console)
+      summary: Topic statistics
+      description: "Topic summary plus per-partition offset range, latest timestamp\
+        \ and on-disk size."
+      operationId: topicStats
+      parameters:
+      - name: tenantId
+        in: path
+        description: Tenant id
+        required: true
+        schema:
+          type: string
+      - name: topicName
+        in: path
+        description: Topic name
+        required: true
+        schema:
+          type: string
+      responses:
+        "200":
+          description: Topic statistics
+          content:
+            '*/*':
+              schema:
+                $ref: "#/components/schemas/TopicStats"
+        "404":
+          description: Unknown tenant or topic
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /user/{tenantId}/topic/{topicName}/partition-for:
+    get:
+      tags:
+      - Platform (web console)
+      summary: Partition for a key
+      description: "The partition a message with this key is routed to, using the\
+        \ same hash as ingestion."
+      operationId: partitionForKey
+      parameters:
+      - name: tenantId
+        in: path
+        description: Tenant id
+        required: true
+        schema:
+          type: string
+      - name: topicName
+        in: path
+        description: Topic name
+        required: true
+        schema:
+          type: string
+      - name: key
+        in: query
+        description: Message key
+        required: true
+        schema:
+          type: string
+      responses:
+        "200":
+          description: Partition
+          content:
+            '*/*':
+              schema:
+                $ref: "#/components/schemas/PartitionForKey"
+        "404":
+          description: Unknown tenant or topic
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /user/{tenantId}/topic/{topicName}/messages:
+    get:
+      tags:
+      - Platform (web console)
+      summary: Browse messages
+      description: "Reads stored messages without moving any consumer offset. With\
+        \ `partition`, returns that partition in ascending offset order: from `from`\
+        \ onwards if set, otherwise its newest `limit` messages. Without `partition`,\
+        \ returns the newest messages across all partitions, newest first."
+      operationId: messages
+      parameters:
+      - name: tenantId
+        in: path
+        description: Tenant id
+        required: true
+        schema:
+          type: string
+      - name: topicName
+        in: path
+        description: Topic name
+        required: true
+        schema:
+          type: string
+      - name: partition
+        in: query
+        description: Partition to read; omit to read across all partitions
+        required: false
+        schema:
+          type: integer
+          format: int32
+      - name: from
+        in: query
+        description: Return messages at or after this offset; ignored without `partition`
+        required: false
+        schema:
+          type: integer
+          format: int64
+      - name: limit
+        in: query
+        description: "Maximum number of messages, clamped to 1..500"
+        required: false
+        schema:
+          type: string
+          default: "50"
+          maximum: 500
+          minimum: 1
+      responses:
+        "200":
+          description: A page of messages
+          content:
+            '*/*':
+              schema:
+                $ref: "#/components/schemas/MessagePage"
+        "400":
+          description: Partition out of range
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Unknown tenant or topic
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /user/{tenantId}/topic/{topicName}/groups:
+    get:
+      tags:
+      - Platform (web console)
+      summary: Consumer groups of a topic
+      description: "Status, members and per-partition lag of every consumer group\
+        \ on the topic."
+      operationId: groups
+      parameters:
+      - name: tenantId
+        in: path
+        description: Tenant id
+        required: true
+        schema:
+          type: string
+      - name: topicName
+        in: path
+        description: Topic name
+        required: true
+        schema:
+          type: string
+      responses:
+        "200":
+          description: "Groups, possibly empty"
+          content:
+            '*/*':
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/GroupStatus"
+        "404":
+          description: Unknown tenant or topic
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /user/{tenantId}/topic/{topicName}/consumer/{consumerName}/live:
+    get:
+      tags:
+      - Live consumer (web console)
+      summary: Consume live (Server-Sent Events)
+      description: |-
+        Joins the consumer group from the browser and streams it as Server-Sent Events. The instance takes part in rebalancing like a gRPC consumer.
+
+        Events:
+        - `status`: `JOINING`, `CONSUMING`, `REBALANCING`, `IDLE` or `LEFT`
+        - `assignment`: the partitions held and their session ids (needed for manual acks)
+        - `message`: a consumed message
+        - `error`: a failure; the stream ends
+        - a `ping` comment while idle
+
+        Reusing an `instanceId` replaces that instance's previous stream.
+      operationId: live
+      parameters:
+      - name: tenantId
+        in: path
+        description: Tenant id
+        required: true
+        schema:
+          type: string
+      - name: topicName
+        in: path
+        description: Topic name
+        required: true
+        schema:
+          type: string
+      - name: consumerName
+        in: path
+        description: Consumer group name
+        required: true
+        schema:
+          type: string
+      - name: instanceId
+        in: query
+        description: Consumer instance id; a random `ui-xxxxxxxx` id when omitted
+        required: false
+        schema:
+          type: string
+      - name: autoAck
+        in: query
+        description: "Commit each batch as soon as it is sent; with `false`, acknowledge\
+          \ via `POST /user/{tenantId}/live/ack`"
+        required: false
+        schema:
+          type: boolean
+          default: true
+      - name: pollMs
+        in: query
+        description: "Poll interval in milliseconds, at least 250"
+        required: false
+        schema:
+          type: string
+          default: "1000"
+          minimum: 250
+      - name: timeoutSeconds
+        in: query
+        description: "Session heartbeat timeout in seconds, at least 30"
+        required: false
+        schema:
+          type: string
+          default: "60"
+          minimum: 30
+      responses:
+        "200":
+          description: Event stream
+          content:
+            text/event-stream:
+              schema:
+                type: string
+        "404":
+          description: "Unknown tenant, topic or group (returned before the stream\
+            \ opens)"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /user/{tenantId}/topic/{topicName}/consumer/{consumerName}/lag:
+    get:
+      tags:
+      - Platform (web console)
+      summary: Consumer group lag
+      description: Status and per-partition lag of one consumer group.
+      operationId: lag
+      parameters:
+      - name: tenantId
+        in: path
+        description: Tenant id
+        required: true
+        schema:
+          type: string
+      - name: topicName
+        in: path
+        description: Topic name
+        required: true
+        schema:
+          type: string
+      - name: consumerName
+        in: path
+        description: Consumer group name
+        required: true
+        schema:
+          type: string
+      responses:
+        "200":
+          description: Group status
+          content:
+            '*/*':
+              schema:
+                $ref: "#/components/schemas/GroupStatus"
+        "404":
+          description: "Unknown tenant, topic or group"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /user/{tenantId}/topic/{topicName}/consumer/list:
+    get:
+      tags:
+      - Consumer groups
+      summary: List consumer groups
+      description: Returns every consumer group on the topic with its committed offsets.
+      operationId: listConsumers
+      parameters:
+      - name: tenantId
+        in: path
+        description: Tenant id
+        required: true
+        schema:
+          type: string
+      - name: topicName
+        in: path
+        description: Topic name
+        required: true
+        schema:
+          type: string
+      responses:
+        "200":
+          description: "Consumer groups, possibly empty"
+          content:
+            '*/*':
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/ConsumerResponseDto"
+        "404":
+          description: Unknown tenant or topic
+          content:
+            text/plain:
+              schema:
+                type: string
+  /user/{tenantId}/topic/list:
+    get:
+      tags:
+      - Topics
+      summary: List topics
+      description: Lists the tenant's live (not soft-deleted) topics.
+      operationId: listTopic
+      parameters:
+      - name: tenantId
+        in: path
+        description: Tenant id
+        required: true
+        schema:
+          type: string
+      responses:
+        "200":
+          description: "Topics, possibly empty"
+          content:
+            '*/*':
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/TopicMetadata"
+        "404":
+          description: Unknown tenant
+          content:
+            text/plain:
+              schema:
+                type: string
+  /user/{tenantId}/test:
+    get:
+      tags:
+      - Ingestion
+      summary: Check request signing
+      description: Verifies the signed-request headers for the tenant and echoes the
+        authenticated client.
+      operationId: getData
+      parameters:
+      - name: X-Tenant-Id
+        in: header
+        description: Tenant id the request is signed for
+        required: true
+      - name: X-Timestamp
+        in: header
+        description: Timestamp included in the signed string
+        required: true
+      - name: tenantId
+        in: path
+        description: Tenant id
+        required: true
+        schema:
+          type: string
+      responses:
+        "200":
+          description: Signature valid and tenant matches the path
+          content:
+            application/json:
+              example:
+                client: acme
+                message: Authorized!
+        "400":
+          description: Authenticated tenant does not match the path tenant
+        "401":
+          description: Missing headers or invalid signature
+        "404":
+          description: Unknown tenant
+          content:
+            text/plain:
+              schema:
+                type: string
+      security:
+      - signedRequest: []
+  /user/{tenantId}/sessions:
+    get:
+      tags:
+      - Platform (web console)
+      summary: Consumer sessions
+      description: "Partition assignments the broker holds in memory for the tenant,\
+        \ including stale ones (`live = false`)."
+      operationId: sessions
+      parameters:
+      - name: tenantId
+        in: path
+        description: Tenant id
+        required: true
+        schema:
+          type: string
+      responses:
+        "200":
+          description: "Sessions, possibly empty"
+          content:
+            '*/*':
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/LiveSession"
+        "404":
+          description: Unknown tenant
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /user/{tenantId}/overview:
+    get:
+      tags:
+      - Platform (web console)
+      summary: Tenant overview
+      description: "Per-topic summaries (message counts, lag, live members) and their\
+        \ totals. Partition sizes are not included."
+      operationId: overview
+      parameters:
+      - name: tenantId
+        in: path
+        description: Tenant id
+        required: true
+        schema:
+          type: string
+      responses:
+        "200":
+          description: Overview
+          content:
+            '*/*':
+              schema:
+                $ref: "#/components/schemas/Overview"
+        "404":
+          description: Unknown tenant
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /tenants:
+    get:
+      tags:
+      - Platform (web console)
+      summary: List tenants
+      description: "Every registered tenant id, sorted."
+      operationId: tenants
+      responses:
+        "200":
+          description: OK
+          content:
+            '*/*':
+              schema:
+                type: array
+                items:
+                  type: string
+components:
+  schemas:
+    TopicRequest:
+      type: object
+      description: Topic settings. Every field is optional; unset fields get their
+        defaults.
+      properties:
+        description:
+          type: string
+          description: Free-text description
+          example: Order lifecycle events
+        environment:
+          type: string
+          default: dev
+          description: Environment label
+          example: prod
+        partitions:
+          type: integer
+          format: int32
+          default: 1
+          description: Number of partitions
+          example: 3
+          maximum: 100
+          minimum: 1
+        replicationFactor:
+          type: integer
+          format: int32
+          default: 2
+          description: Stored only; the broker does not replicate partitions
+          maximum: 3
+        retentionHours:
+          type: integer
+          format: int32
+          default: 168
+          description: Retention window in hours
+          maximum: 720
+        cleanupPolicy:
+          type: string
+          default: delete
+          description: "What a soft delete does: `delete` drops the data, `compact`\
+            \ keeps it and reserves the name"
+          enum:
+          - delete
+          - compact
+        type:
+          type: string
+          default: classic
+          description: Partition layout. Only `classic` is currently supported
+          enum:
+          - classic
+          - distinct
+          - priority
+        schemaType:
+          type: string
+          description: Stored only; messages are not validated
+          enum:
+          - avro
+          - json
+          - protobuf
+          example: json
+        schemaDefinition:
+          type: object
+          description: Stored only; messages are not validated
+        ownerTeam:
+          type: string
+          description: Owning team
+          example: payments
+        tags:
+          type: array
+          description: Free-form tags
+          example:
+          - orders
+          - pii
+          items:
+            type: string
+    OffsetResetRequest:
+      type: object
+      description: Where to move a consumer group's committed offsets
+      properties:
+        partition:
+          type:
+          - integer
+          - "null"
+          format: int32
+          description: Partition to reset; omit for every partition
+        position:
+          type: string
+          default: earliest
+          description: Target position (case-insensitive)
+          enum:
+          - earliest
+          - latest
+          - offset
+        offset:
+          type:
+          - integer
+          - "null"
+          format: int64
+          description: Offset to commit; required and non-negative when `position`
+            is `offset`
+          minimum: 0
+    ErrorResponse:
+      type: object
+      description: Error returned by the web-console endpoints
+      properties:
+        error:
+          type: string
+          description: Human-readable error message
+          example: Topic orders not found!
+    GroupPartition:
+      type: object
+      properties:
+        partition:
+          type: integer
+          format: int32
+        committedOffset:
+          type: integer
+          format: int64
+        latestOffset:
+          type: integer
+          format: int64
+        lag:
+          type: integer
+          format: int64
+          description: "latestOffset - committedOffset, never negative"
+        committedAt:
+          type: string
+          format: date-time
+        instanceId:
+          type: string
+        session:
+          type: string
+        lastHeartbeat:
+          type: string
+          format: date-time
+        live:
+          type: boolean
+    GroupStatus:
+      type: object
+      properties:
+        name:
+          type: string
+        topic:
+          type: string
+        state:
+          type: string
+          enum:
+          - ACTIVE
+          - EMPTY
+          - REBALANCING
+        members:
+          type: integer
+          format: int32
+        totalLag:
+          type: integer
+          format: int64
+        partitions:
+          type: array
+          items:
+            $ref: "#/components/schemas/GroupPartition"
+    LiveAckRequest:
+      type: object
+      description: Manual acknowledgement from a live consumer opened with `autoAck=false`
+      properties:
+        session:
+          type: string
+          description: "Session id of the partition assignment, from the `assignment`\
+            \ event"
+        partition:
+          type: integer
+          format: int32
+        offset:
+          type: integer
+          format: int64
+          description: Highest offset processed; offsets never move backwards
+    TopicIngestionRequest:
+      type: object
+      description: One message to produce
+      properties:
+        messageKey:
+          type:
+          - string
+          - "null"
+          description: "Partitioning key: messages with the same key go to the same\
+            \ partition; without a key, a random partition"
+          example: order-42
+        message:
+          type: string
+          description: Payload; must not be blank
+          example:
+            status: paid
+        timestamp:
+          type: string
+          format: date-time
+          description: Event time; defaults to the time of ingestion
+        headers:
+          type: object
+          additionalProperties:
+            type: string
+          description: Optional string headers
+          example:
+            source: checkout
+        priority:
+          type: integer
+          format: int32
+          default: 1
+          description: Ignored by `classic` topics
+      required:
+      - message
+    TopicMetadata:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        topicName:
+          type: string
+        description:
+          type: string
+        environment:
+          type: string
+        userId:
+          type: string
+          format: uuid
+        partitions:
+          type: integer
+          format: int32
+        replicationFactor:
+          type: integer
+          format: int32
+        retentionHours:
+          type: integer
+          format: int32
+        cleanupPolicy:
+          type: string
+          enum:
+          - delete
+          - compact
+        type:
+          type: string
+          enum:
+          - classic
+          - distinct
+          - priority
+        schemaType:
+          type: string
+          enum:
+          - avro
+          - json
+          - protobuf
+        schemaDefinition:
+          type: object
+        ownerTeam:
+          type: string
+        tags:
+          type: array
+          items:
+            type: string
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+    PartitionStats:
+      type: object
+      properties:
+        partition:
+          type: integer
+          format: int32
+        earliestOffset:
+          type: integer
+          format: int64
+        latestOffset:
+          type: integer
+          format: int64
+        messages:
+          type: integer
+          format: int64
+          description: "latest - earliest + 1; an upper bound, since offsets can have\
+            \ gaps"
+        latestTimestamp:
+          type: string
+          format: date-time
+        sizeBytes:
+          type:
+          - integer
+          - "null"
+          format: int64
+          description: On-disk size; only set by the topic statistics endpoint
+        available:
+          type: boolean
+    TopicStats:
+      type: object
+      properties:
+        topic:
+          $ref: "#/components/schemas/TopicSummary"
+        totalSizeBytes:
+          type: integer
+          format: int64
+        partitions:
+          type: array
+          items:
+            $ref: "#/components/schemas/PartitionStats"
+    TopicSummary:
+      type: object
+      properties:
+        name:
+          type: string
+        type:
+          type: string
+          enum:
+          - classic
+          - distinct
+          - priority
+        partitions:
+          type: integer
+          format: int32
+        retentionHours:
+          type: integer
+          format: int32
+        cleanupPolicy:
+          type: string
+          enum:
+          - delete
+          - compact
+        environment:
+          type: string
+        description:
+          type: string
+        tags:
+          type: array
+          items:
+            type: string
+        createdAt:
+          type: string
+          format: date-time
+        messages:
+          type: integer
+          format: int64
+        latestTimestamp:
+          type: string
+          format: date-time
+        consumerGroups:
+          type: integer
+          format: int32
+        totalLag:
+          type: integer
+          format: int64
+        liveMembers:
+          type: integer
+          format: int32
+    PartitionForKey:
+      type: object
+      properties:
+        key:
+          type: string
+        partition:
+          type: integer
+          format: int32
+    BrowsedMessage:
+      type: object
+      properties:
+        partition:
+          type: integer
+          format: int32
+        offset:
+          type: integer
+          format: int64
+        timestamp:
+          type: string
+          format: date-time
+        key:
+          type: string
+        value:
+          type: string
+        headers:
+          type: string
+        createdAt:
+          type: string
+          format: date-time
+    MessagePage:
+      type: object
+      properties:
+        partition:
+          type: integer
+          format: int32
+        messages:
+          type: array
+          items:
+            $ref: "#/components/schemas/BrowsedMessage"
+    ConsumerResponseDto:
+      type: object
+      properties:
+        topic:
+          type: string
+        name:
+          type: string
+        partitionSpec:
+          type: array
+          items:
+            $ref: "#/components/schemas/PartitionSpecDto"
+    PartitionSpecDto:
+      type: object
+      properties:
+        id:
+          type: integer
+          format: int32
+        offset:
+          type: integer
+          format: int64
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+    LiveSession:
+      type: object
+      properties:
+        topic:
+          type: string
+        consumerGroup:
+          type: string
+        partition:
+          type: integer
+          format: int32
+        instanceId:
+          type: string
+        session:
+          type: string
+        offset:
+          type: integer
+          format: int64
+        lastHeartbeat:
+          type: string
+          format: date-time
+        timeoutSeconds:
+          type: integer
+          format: int64
+        live:
+          type: boolean
+    Overview:
+      type: object
+      properties:
+        user:
+          type: string
+        topics:
+          type: integer
+          format: int32
+        partitions:
+          type: integer
+          format: int32
+        messages:
+          type: integer
+          format: int64
+        consumerGroups:
+          type: integer
+          format: int32
+        liveSessions:
+          type: integer
+          format: int32
+        totalLag:
+          type: integer
+          format: int64
+        topicSummaries:
+          type: array
+          items:
+            $ref: "#/components/schemas/TopicSummary"
+  securitySchemes:
+    signedRequest:
+      type: apiKey
+      description: "RSA (SHA256withRSA) signature, base64-encoded, over `tenantId|timestamp|METHOD|requestURI|base64(sha256(body))`,\
+        \ verified against the tenant's stored public key. Must be sent together with\
+        \ the `X-Tenant-Id` and `X-Timestamp` headers. Currently enforced only on\
+        \ `/user/{tenantId}/test`."
+      name: X-Signature
+      in: header

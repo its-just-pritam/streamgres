@@ -8,16 +8,18 @@ import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 
 import java.util.List;
-import java.util.Optional;
 import java.util.UUID;
 
+/**
+ * Access to soft-deleted {@code compact} topics in {@code deleted_topic_metadata}.
+ *
+ * Lookups are always scoped to one user.
+ */
 @Repository
 public interface DeletedTopicMetadataRepository extends JpaRepository<DeletedTopicMetadata, UUID> {
 
-    @Query("select t from DeletedTopicMetadata t where t.topicName = :topicName")
-    Optional<DeletedTopicMetadata> findOneByTopicName(@Param("topicName") String topicName);
-
-    @Query("select t from DeletedTopicMetadata t where t.topicName = :topicName")
-    List<DeletedTopicMetadata> findByTopicName(@Param("topicName") String topicName);
+    /** Returns a user's soft-deleted entries for a topic name (normally at most one). */
+    @Query("select t from DeletedTopicMetadata t where t.userId = :userId and t.topicName = :topicName")
+    List<DeletedTopicMetadata> findByUserIdAndTopicName(@Param("userId") UUID userId, @Param("topicName") String topicName);
 
 }

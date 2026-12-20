@@ -1,0 +1,272 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Topics and storage · Streamgres documentation</title>
+<link rel="icon" href="assets/logo.png">
+<link rel="stylesheet" href="assets/style.css">
+<script src="assets/theme.js"></script>
+<script src="assets/toc.js" defer></script>
+</head>
+<body>
+<header class="topbar"><div class="topbar-inner"><a class="topbar-brand" href="/"><img src="assets/logo.png" width="28" height="28" alt="">Streamgres</a><nav class="topbar-links" aria-label="Site"><a href="/#features">Features</a><a href="index.html" aria-current="page">Docs</a></nav><button class="topbar-theme" type="button" aria-label="Switch theme"></button></div></header>
+<div class="layout">
+<!--NAV:storage--><aside class="sidebar"><a class="guide-title" href="index.html">Documentation</a><nav><ol><li><a href="index.html">Overview</a></li><li><a href="storage.html" class="current">Topics and storage</a><ol><li><a href="#metadata">Metadata tables</a></li><li><a href="#partitions">Partition tables</a></li><li><a href="#lifecycle">Topic lifecycle</a></li></ol></li><li><a href="producing.html">Producing</a></li><li><a href="consuming.html">Consuming over gRPC</a></li><li><a href="platform.html">Console and live consumer</a></li><li><a href="operations.html">Operations</a></li><li><a href="known-issues.html">Known issues</a></li><li><a href="roadmap.html">Roadmap: distributed</a></li><li><a href="reference.html">API reference</a></li></ol></nav></aside><!--/NAV-->
+<main>
+
+<h1>Topics and storage</h1>
+<p class="lede">Streamgres keeps two kinds of tables in one PostgreSQL database: four fixed metadata tables, and one TimescaleDB hypertable for every partition of every topic.</p>
+
+<figure>
+<svg viewBox="0 0 860 330" role="img" aria-label="Metadata tables point at partition tables">
+  <defs><marker id="a-st" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="head"/></marker></defs>
+  <text class="th" x="20" y="28">Fixed tables from init.sql</text>
+  <text class="th" x="560" y="28">Created per topic at runtime</text>
+
+  <rect class="box" x="20" y="48" width="220" height="74" rx="8"/>
+  <text class="tb" x="34" y="72">app_user</text>
+  <text class="ts" x="34" y="92">one row per tenant</text>
+  <text class="tms" x="34" y="110">tenant_id · public_key_pem</text>
+
+  <rect class="box" x="290" y="48" width="230" height="92" rx="8"/>
+  <text class="tb" x="304" y="72">topic_metadata</text>
+  <text class="ts" x="304" y="92">one row per live topic</text>
+  <text class="tms" x="304" y="110">topic_name · partitions</text>
+  <text class="tms" x="304" y="126">type · cleanup_policy · …</text>
+
+  <rect class="box" x="290" y="176" width="230" height="92" rx="8"/>
+  <text class="tb" x="304" y="200">consumer_metadata</text>
+  <text class="ts" x="304" y="220">one row per group × partition</text>
+  <text class="tms" x="304" y="238">name · partition_id</text>
+  <text class="tms" x="304" y="254">partition_offset · leader_broker</text>
+
+  <rect class="box" x="20" y="176" width="220" height="74" rx="8"/>
+  <text class="tb" x="34" y="200">deleted_topic_metadata</text>
+  <text class="ts" x="34" y="220">soft-deleted compact topics</text>
+  <text class="ts" x="34" y="238">same columns as topic_metadata</text>
+
+  <rect class="vio" x="560" y="48" width="280" height="52" rx="8"/>
+  <text class="tm" x="574" y="70">orders_partition_0</text>
+  <text class="ts" x="574" y="88">hypertable on timestamp</text>
+  <rect class="vio" x="560" y="112" width="280" height="52" rx="8"/>
+  <text class="tm" x="574" y="134">orders_partition_1</text>
+  <text class="ts" x="574" y="152">hypertable on timestamp</text>
+  <rect class="vio" x="560" y="176" width="280" height="52" rx="8"/>
+  <text class="tm" x="574" y="198">orders_partition_2</text>
+  <text class="ts" x="574" y="216">hypertable on timestamp</text>
+
+  <path class="line" d="M240 85H290" marker-end="url(#a-st)"/>
+  <text class="ts mid" x="265" y="78">user_id</text>
+  <path class="line" d="M405 140V176" marker-end="url(#a-st)"/>
+  <text class="ts" x="413" y="162">topic_id</text>
+  <path class="dash" d="M520 94H560"/>
+  <path class="dash" d="M540 94V202H560"/>
+  <path class="dash" d="M540 138H560"/>
+  <text class="ts" x="560" y="262">t_&lt;user&gt;.&lt;topic&gt;_partition_&lt;n&gt;</text>
+  <text class="ts" x="560" y="280">no foreign key: linked by name only</text>
+  <text class="ts" x="20" y="300">Deleting a tenant cascades to its topics; deleting a topic cascades to its consumer rows.</text>
+</svg>
+<figcaption><b>Solid arrows are foreign keys; dashed lines are the naming convention.</b> The database does not know a partition table belongs to a topic: the broker builds the name from the topic name.</figcaption>
+</figure>
+
+<h2 id="metadata">Metadata tables</h2>
+<div class="table-scroll"><table>
+  <tr><th>Table</th><th>One row per</th><th>Key columns</th><th>Notes</th></tr>
+  <tr><td><code>app_user</code></td><td>Tenant</td><td class="wrap"><code>tenant_id</code> (unique), <code>public_key_pem</code></td><td>Seeded with <code>ADMIN</code>. The key verifies signed requests. Every URL's <code>{tenantId}</code> is looked up here first.</td></tr>
+  <tr><td><code>topic_metadata</code></td><td>Live topic</td><td class="wrap"><code>user_id</code>, <code>topic_name</code>, <code>partitions</code>, <code>retention_hours</code>, <code>cleanup_policy</code>, <code>type</code>, <code>schema_type</code>, <code>tags</code></td><td>Unique on (<code>user_id</code>, <code>topic_name</code>). CHECK constraints limit <code>type</code>, <code>cleanup_policy</code>, <code>schema_type</code> and <code>environment</code>.</td></tr>
+  <tr><td><code>deleted_topic_metadata</code></td><td>Soft-deleted <code>compact</code> topic</td><td>Same as <code>topic_metadata</code></td><td>A row here reserves the name for its own tenant until a hard delete; other tenants can still use it.</td></tr>
+  <tr><td><code>consumer_metadata</code></td><td>Group × partition</td><td class="wrap"><code>name</code>, <code>topic_id</code>, <code>partition_id</code>, <code>partition_offset</code>, <code>leader_broker</code></td><td><code>partition_offset</code> is the committed offset. <code>leader_broker</code> holds the session id of the last ack.</td></tr>
+</table></div>
+
+<p>A group's progress is plain data you can read with SQL. Here is the <code>billing</code> group after acknowledging offset 1 on partition 1:</p>
+<pre data-title="psql"><code>SELECT name, partition_id, partition_offset, leader_broker
+FROM consumer_metadata ORDER BY partition_id;
+
+<span class="out">  name   | partition_id | partition_offset | leader_broker
+---------+--------------+------------------+---------------
+ billing |            0 |                0 |
+ billing |            1 |                1 |
+ billing |            2 |                0 |</span></code></pre>
+
+<p>In Java, <code>type</code>, <code>cleanup_policy</code> and <code>schema_type</code> are the enums <code>TopicType</code>, <code>CleanupPolicy</code> and <code>SchemaType</code>. Each stores its lowercase value (<code>classic</code>, <code>delete</code>, <code>json</code>) through a JPA converter and reads JSON input case-insensitively, so the API and the database see the same strings the CHECK constraints allow.</p>
+
+<h2 id="partitions">Partition tables</h2>
+<p>Each partition is its own table, named <code>&lt;topic&gt;_partition_&lt;n&gt;</code> for n from 0 to partitions − 1. The tables live in a schema that belongs to the tenant: <code>t_</code> followed by the tenant's user id without dashes (<code>PartitionTables</code>). Two tenants can therefore both have a topic called <code>orders</code>, and nothing one tenant does to its topics can touch another's tables. The schema is made from the user id rather than the tenant id because tenant ids may contain dashes and capitals and be up to 64 characters long, which Postgres would need quoted and could cut at 63.</p>
+<p>When you query by hand, find the schema first and put it on the search path:</p>
+<pre data-title="psql"><code><span class="c">-- schema of tenant ADMIN; every example on these pages assumes this search_path</span>
+<span class="k">SELECT</span> <span class="s">'t_'</span> || replace(id::text, <span class="s">'-'</span>, <span class="s">''</span>) <span class="k">FROM</span> app_user <span class="k">WHERE</span> tenant_id = <span class="s">'ADMIN'</span>;
+<span class="k">SET</span> search_path = t_0f8e2a7c5b1d4e3f9a6b8c7d2e1f0a9b, public;</code></pre>
+<p><code>TopicManagerService</code> creates the schema if needed, then <code>ClassicPartitionBuilder</code> creates each table like this:</p>
+<pre data-title="sql run for each partition"><code><span class="k">CREATE SCHEMA IF NOT EXISTS</span> t_0f8e2a7c5b1d4e3f9a6b8c7d2e1f0a9b;   <span class="c">-- once per topic</span>
+<span class="k">CREATE TABLE</span> orders_partition_0 (   <span class="c">-- schema-qualified in the real statement</span>
+    msg_offset   <span class="k">BIGSERIAL NOT NULL</span>,     <span class="c">-- the offset, assigned by Postgres</span>
+    timestamp    <span class="k">TIMESTAMPTZ NOT NULL</span>,   <span class="c">-- event time: the hypertable's time column</span>
+    msg_key      <span class="k">BYTEA</span>,
+    msg_value    <span class="k">BYTEA</span>,
+    msg_headers  <span class="k">JSONB</span>,
+    created_at   <span class="k">TIMESTAMPTZ DEFAULT</span> NOW(),
+    <span class="k">PRIMARY KEY</span> (msg_offset, timestamp)
+);
+<span class="k">CREATE INDEX ON</span> orders_partition_0 (timestamp);
+<span class="k">SELECT</span> create_hypertable(<span class="s">'orders_partition_0'</span>, <span class="s">'timestamp'</span>);
+<span class="k">SELECT</span> drop_chunks(<span class="s">'orders_partition_0'</span>, <span class="k">INTERVAL</span> <span class="s">'168 hours'</span>);</code></pre>
+
+<h3>Anatomy of a row</h3>
+<p>These are the two <code>order-42</code> messages from the <a href="index.html#tour">tour</a>, read straight from the table. Keys and values are stored as bytes, so <code>convert_from</code> decodes them:</p>
+<pre data-title="psql"><code>SELECT msg_offset, timestamp, convert_from(msg_key, 'UTF8') AS key,
+       convert_from(msg_value, 'UTF8') AS value, msg_headers
+FROM orders_partition_1 ORDER BY msg_offset;
+
+<span class="out"> msg_offset |           timestamp           |   key    |        value         |      msg_headers
+------------+-------------------------------+----------+----------------------+------------------------
+          1 | 2026-12-08 19:49:15.598924+00 | order-42 | {"status":"created"} | {"source": "checkout"}
+          2 | 2026-12-08 19:49:15.599045+00 | order-42 | {"status":"paid"}    |</span></code></pre>
+
+<figure>
+<svg viewBox="0 0 860 250" role="img" aria-label="What each column of a partition row is for">
+  <defs><marker id="a-row" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="head"/></marker></defs>
+  <rect class="acc" x="20" y="100" width="100" height="44" rx="4"/><text class="tm mid" x="70" y="127">1</text>
+  <rect class="cell" x="120" y="100" width="210" height="44"/><text class="tm mid" x="225" y="127">2026-12-08 19:49:15.59</text>
+  <rect class="cell" x="330" y="100" width="110" height="44"/><text class="tm mid" x="385" y="127">order-42</text>
+  <rect class="cell" x="440" y="100" width="190" height="44"/><text class="tm mid" x="535" y="127">{"status":"created"}</text>
+  <rect class="cell" x="630" y="100" width="210" height="44"/><text class="tm mid" x="735" y="127">{"source": "checkout"}</text>
+
+  <text class="tb mid" x="70" y="90">msg_offset</text>
+  <text class="tb mid" x="225" y="90">timestamp</text>
+  <text class="tb mid" x="385" y="90">msg_key</text>
+  <text class="tb mid" x="535" y="90">msg_value</text>
+  <text class="tb mid" x="735" y="90">msg_headers</text>
+
+  <text class="ts" x="20" y="176">from the table's own</text>
+  <text class="ts" x="20" y="192">sequence; per partition,</text>
+  <text class="ts" x="20" y="208">only grows, may have gaps</text>
+  <text class="ts" x="130" y="176">the producer's timestamp, or now;</text>
+  <text class="ts" x="130" y="192">TimescaleDB splits rows into</text>
+  <text class="ts" x="130" y="208">time chunks by this column</text>
+  <text class="ts" x="340" y="176">picks the</text>
+  <text class="ts" x="340" y="192">partition;</text>
+  <text class="ts" x="340" y="208">UTF-8 bytes</text>
+  <text class="ts" x="450" y="176">the payload as UTF-8</text>
+  <text class="ts" x="450" y="192">bytes; never parsed</text>
+  <text class="ts" x="640" y="176">string map from the</text>
+  <text class="ts" x="640" y="192">request, stored as JSONB</text>
+
+  <text class="th" x="20" y="36">One message = one row</text>
+  <text class="ts" x="20" y="56">orders_partition_1, offset 1 (created_at omitted)</text>
+</svg>
+</figure>
+
+<ul>
+  <li><strong>Offsets are per partition and start at 1.</strong> They come from the table's own sequence, so they only grow. A rolled-back insert still uses up its sequence value, which leaves a gap. Consumers ask for "greater than", not "next", so gaps are harmless.</li>
+  <li><strong>The value is opaque.</strong> <code>schemaType</code> and <code>schemaDefinition</code> on the topic are stored as metadata only; no message is validated against them.</li>
+  <li><strong>Hypertables split rows into time chunks</strong>, which makes dropping old data cheap: a whole chunk is removed at once instead of deleting rows.</li>
+</ul>
+
+<div class="bug"><p><strong>Retention is applied once.</strong> The <code>drop_chunks</code> call runs when the table is created, while it is still empty, and no retention policy is registered. Old data is never dropped afterwards, whatever <code>retentionHours</code> says.</p></div>
+
+<p><strong>A failed create cleans up only after itself.</strong> <code>CREATE TABLE</code> has no <code>IF NOT EXISTS</code>, so it fails if the table is already there, and when any statement fails the builder drops only the tables this call created. An existing table is never dropped, even if its name clashed.</p>
+
+<p><strong>Tables from older brokers</strong> were created in <code>public</code>. On startup <code>PartitionSchemaMigrator</code> moves each topic's tables into its owner's schema with <code>ALTER TABLE … SET SCHEMA</code>, which keeps the rows, the offset sequence and the hypertable. A name that more than one user's topic could own is left in <code>public</code> and logged as an error, to be moved by hand.</p>
+<h3 id="types">Topic types</h3>
+<p>The <code>type</code> column picks the SQL used to build, write and read a topic. <code>partition/</code> has a family of classes per type:</p>
+<div class="table-scroll"><table>
+  <tr><th>Type</th><th>Builder adds</th><th>Read order</th><th>Status</th></tr>
+  <tr><td><code>classic</code></td><td>Nothing beyond the table above</td><td>Ascending <code>msg_offset</code></td><td>The only type wired up</td></tr>
+  <tr><td><code>distinct</code></td><td>An index on <code>msg_key</code></td><td>Only the newest message per key</td><td>Classes exist; creating one is rejected</td></tr>
+  <tr><td><code>priority</code></td><td>A <code>priority</code> column in the primary key</td><td><code>priority DESC</code></td><td>Classes exist; creating one is rejected</td></tr>
+</table></div>
+<pre data-title="request and response"><code>curl -X POST http://localhost:8080/user/ADMIN/topic/t2 -H 'Content-Type: application/json' -d '{"type": "priority"}'
+<span class="out">HTTP/1.1 400
+Topic type supported for [classic]</span></code></pre>
+
+<h2 id="lifecycle">Topic lifecycle</h2>
+<p>All of this is in <code>TopicManagerService</code>. A topic is created tables-first and deleted metadata-first. Either way, a failure part-way leaves orphan tables rather than metadata that points at nothing.</p>
+
+<h3>Create: <code>POST /user/{tenantId}/topic/{topicName}</code></h3>
+<figure>
+<svg viewBox="0 0 860 260" role="img" aria-label="Topic creation steps and their rollback">
+  <defs><marker id="a-cr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="head"/></marker>
+  <marker id="a-crr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="rhead"/></marker></defs>
+  <rect class="box" x="20" y="40" width="170" height="86" rx="8"/>
+  <text class="tb" x="34" y="64">1 · Validate</text>
+  <text class="ts" x="34" y="84">fill defaults, check</text>
+  <text class="ts" x="34" y="100">limits and the name</text>
+  <text class="tms" x="34" y="116">[a-zA-Z0-9_]+</text>
+
+  <rect class="box" x="230" y="40" width="170" height="86" rx="8"/>
+  <text class="tb" x="244" y="64">2 · Check names</text>
+  <text class="ts" x="244" y="84">tenant exists, no live</text>
+  <text class="ts" x="244" y="100">topic of that name, no</text>
+  <text class="ts" x="244" y="116">soft-deleted one of its own</text>
+
+  <rect class="vio" x="440" y="40" width="190" height="86" rx="8"/>
+  <text class="tb" x="454" y="64">3 · Build partitions</text>
+  <text class="ts" x="454" y="84">for each n: CREATE TABLE,</text>
+  <text class="ts" x="454" y="100">index, create_hypertable,</text>
+  <text class="ts" x="454" y="116">drop_chunks</text>
+
+  <rect class="good" x="670" y="40" width="170" height="86" rx="8"/>
+  <text class="tb" x="684" y="64">4 · Save metadata</text>
+  <text class="ts" x="684" y="84">insert the</text>
+  <text class="ts" x="684" y="100">topic_metadata row</text>
+  <text class="ts" x="684" y="116">→ 200 "created"</text>
+
+  <path class="line" d="M190 83H230" marker-end="url(#a-cr)"/>
+  <path class="line" d="M400 83H440" marker-end="url(#a-cr)"/>
+  <path class="line" d="M630 83H670" marker-end="url(#a-cr)"/>
+
+  <rect class="badb" x="440" y="176" width="400" height="60" rx="8"/>
+  <text class="tb" x="454" y="200">Rollback: drop partition tables n…0</text>
+  <text class="ts" x="454" y="220">DROP TABLE IF EXISTS, even for tables that already existed</text>
+  <path class="rline" d="M535 126V176" marker-end="url(#a-crr)"/>
+  <text class="tr" x="543" y="156">a statement fails</text>
+  <path class="rline" d="M755 126V176" marker-end="url(#a-crr)"/>
+  <text class="tr" x="763" y="156">save fails</text>
+
+  <text class="ts" x="20" y="176">Steps 1 and 2 fail with 400 or 404</text>
+  <text class="ts" x="20" y="194">before anything is written.</text>
+</svg>
+</figure>
+<p>Step 1 fills these defaults and limits (<code>TopicRequest.sanitize()</code>):</p>
+<div class="table-scroll"><table>
+  <tr><th>Field</th><th>Default</th><th>Rule</th></tr>
+  <tr><td><code>partitions</code></td><td>1</td><td>At most 100. Fixed for the topic's life.</td></tr>
+  <tr><td><code>retentionHours</code></td><td>168</td><td>At most 720</td></tr>
+  <tr><td><code>cleanupPolicy</code></td><td><code>delete</code></td><td><code>delete</code> or <code>compact</code></td></tr>
+  <tr><td><code>type</code></td><td><code>classic</code></td><td>Only <code>classic</code> is accepted</td></tr>
+  <tr><td><code>environment</code></td><td><code>dev</code></td><td><code>dev</code>, <code>staging</code> or <code>prod</code></td></tr>
+  <tr><td><code>replicationFactor</code></td><td>2</td><td>At most 3. Stored only: there is one database.</td></tr>
+  <tr><td><code>description</code>, <code>ownerTeam</code>, <code>tags</code>, <code>schemaType</code>, <code>schemaDefinition</code></td><td>none</td><td>Stored as metadata only</td></tr>
+</table></div>
+<pre data-title="validation failures, as returned"><code>curl -X POST localhost:8080/user/ADMIN/topic/bad-name -H 'Content-Type: application/json' -d '{}'
+<span class="out">HTTP/1.1 400
+Invalid topic name: bad-name</span>
+
+curl -X POST localhost:8080/user/ADMIN/topic/big -H 'Content-Type: application/json' -d '{"partitions": 500}'
+<span class="out">HTTP/1.1 400
+Max partitions per topic is 100</span></code></pre>
+<div class="note"><p>The name rule exists because the topic name is pasted into SQL as part of a table name. A hyphen is not allowed; use <code>order_events</code>, not <code>order-events</code>.</p></div>
+
+<p>Creating a consumer group (<code>POST …/topic/{topic}/consumer/{name}</code>) is a separate step. It adds one <code>consumer_metadata</code> row per partition, each with <code>partition_offset = 0</code>, so a new group starts from the first message.</p>
+
+<h3>Delete: <code>DELETE /user/{tenantId}/topic/{topicName}</code></h3>
+<p>A plain delete is a soft delete whose effect depends on the topic's cleanup policy:</p>
+<div class="table-scroll"><table>
+  <tr><th>Request</th><th>Metadata</th><th>Partition tables</th><th>Name afterwards</th></tr>
+  <tr><td>Delete a <code>delete</code> topic</td><td>Row removed</td><td>Dropped, data gone</td><td>Free to reuse</td></tr>
+  <tr><td>Delete a <code>compact</code> topic</td><td>Copied to <code>deleted_topic_metadata</code>, then removed</td><td>Kept; only the <code>_timestamp_idx</code> index is dropped</td><td>Reserved for this tenant</td></tr>
+  <tr><td><code>?hard=true</code> on a live topic</td><td>Row removed</td><td>Same as its policy (a <code>compact</code> topic still keeps its tables)</td><td>As its policy</td></tr>
+  <tr><td><code>?hard=true</code> with no live topic</td><td>The tenant's soft-deleted entries of that name removed; other tenants' are untouched</td><td>Dropped</td><td>Free to reuse</td></tr>
+</table></div>
+<p>The last row is the only way to free a name held by a <code>compact</code> delete. If the table step fails after the metadata was removed, the metadata row is recreated from the old values, with a new id.</p>
+
+<div class="pager">
+  <a href="index.html"><small>Previous</small>← Overview</a>
+  <a class="next" href="producing.html"><small>Next</small>Producing →</a>
+</div>
+</main>
+<nav class="toc" aria-label="On this page" hidden></nav>
+</div>
+</body>
+</html>

@@ -1,0 +1,211 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Producing · Streamgres documentation</title>
+<link rel="icon" href="assets/logo.png">
+<link rel="stylesheet" href="assets/style.css">
+<script src="assets/theme.js"></script>
+<script src="assets/toc.js" defer></script>
+</head>
+<body>
+<header class="topbar"><div class="topbar-inner"><a class="topbar-brand" href="/"><img src="assets/logo.png" width="28" height="28" alt="">Streamgres</a><nav class="topbar-links" aria-label="Site"><a href="/#features">Features</a><a href="index.html" aria-current="page">Docs</a></nav><button class="topbar-theme" type="button" aria-label="Switch theme"></button></div></header>
+<div class="layout">
+<!--NAV:producing--><aside class="sidebar"><a class="guide-title" href="index.html">Documentation</a><nav><ol><li><a href="index.html">Overview</a></li><li><a href="storage.html">Topics and storage</a></li><li><a href="producing.html" class="current">Producing</a><ol><li><a href="#request">The request</a></li><li><a href="#path">The path of a batch</a></li><li><a href="#hashing">How a key picks a partition</a></li><li><a href="#failures">Failures and retries</a></li></ol></li><li><a href="consuming.html">Consuming over gRPC</a></li><li><a href="platform.html">Console and live consumer</a></li><li><a href="operations.html">Operations</a></li><li><a href="known-issues.html">Known issues</a></li><li><a href="roadmap.html">Roadmap: distributed</a></li><li><a href="reference.html">API reference</a></li></ol></nav></aside><!--/NAV-->
+<main>
+
+<h1>Producing</h1>
+<p class="lede">Producing is one REST call that turns a JSON array into rows. The messages are grouped by partition, each group is written with one batch INSERT, and the whole call is one database transaction. A <code>202 Accepted</code> means every message is stored and readable.</p>
+
+<h2 id="request">The request</h2>
+<pre data-title="request"><code>curl -X POST http://localhost:8080/user/ADMIN/ingest/orders \
+  -H 'Content-Type: application/json' \
+  -d '[{"messageKey": "order-42", "message": "{\"status\":\"created\"}", "headers": {"source": "checkout"}},
+       {"messageKey": "order-42", "message": "{\"status\":\"paid\"}"},
+       {"messageKey": "order-7",  "message": "{\"status\":\"created\"}", "timestamp": "2026-01-01T10:00:00Z"},
+       {"message": "no key: lands on a random partition"}]'</code></pre>
+<pre data-title="response"><code><span class="out">HTTP/1.1 202</span></code></pre>
+
+<div class="table-scroll"><table>
+  <tr><th>Field</th><th>Required</th><th>Meaning</th></tr>
+  <tr><td><code>message</code></td><td>yes</td><td>The value, as a string. To send JSON, send it as an escaped string, as above. A blank message fails the whole batch.</td></tr>
+  <tr><td><code>messageKey</code></td><td>no</td><td>Decides the partition. Messages with the same key stay in order.</td></tr>
+  <tr><td><code>headers</code></td><td>no</td><td>A string-to-string map, stored as JSONB.</td></tr>
+  <tr><td><code>timestamp</code></td><td>no</td><td>ISO-8601 or epoch seconds. Defaults to the time of the request. It is the hypertable's time column, so it decides which chunk the row lands in.</td></tr>
+</table></div>
+
+<p>The same call from code is just as small. In Python, with only the standard library:</p>
+<pre data-title="python"><code><span class="k">import</span> json, urllib.request
+
+batch = [
+    {<span class="s">"messageKey"</span>: <span class="s">"order-42"</span>, <span class="s">"message"</span>: json.dumps({<span class="s">"status"</span>: <span class="s">"shipped"</span>}),
+     <span class="s">"headers"</span>: {<span class="s">"source"</span>: <span class="s">"warehouse"</span>}},
+]
+req = urllib.request.Request(
+    <span class="s">"http://localhost:8080/user/ADMIN/ingest/orders"</span>,
+    data=json.dumps(batch).encode(),
+    headers={<span class="s">"Content-Type"</span>: <span class="s">"application/json"</span>},
+    method=<span class="s">"POST"</span>,
+)
+<span class="k">with</span> urllib.request.urlopen(req) <span class="k">as</span> resp:
+    print(resp.status)   <span class="c"># 202</span></code></pre>
+
+<h2 id="path">The path of a batch</h2>
+
+<figure>
+<svg viewBox="0 0 860 400" role="img" aria-label="A batch of four messages is split by partition and written in one transaction">
+  <defs><marker id="a-pb" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="head"/></marker></defs>
+  <text class="th" x="20" y="28">One request, one transaction, one INSERT per partition</text>
+
+  <!-- the batch -->
+  <rect class="box" x="20" y="52" width="200" height="200" rx="8"/>
+  <text class="tb" x="34" y="76">JSON array</text>
+  <rect class="cell" x="34" y="90" width="172" height="32" rx="4"/><text class="tm" x="44" y="111">order-42 · created</text>
+  <rect class="cell" x="34" y="128" width="172" height="32" rx="4"/><text class="tm" x="44" y="149">order-42 · paid</text>
+  <rect class="cell" x="34" y="166" width="172" height="32" rx="4"/><text class="tm" x="44" y="187">order-7 · created</text>
+  <rect class="cell" x="34" y="204" width="172" height="32" rx="4"/><text class="tm" x="44" y="225">user-1001 · signed up</text>
+
+  <!-- hash -->
+  <rect class="acc" x="270" y="110" width="160" height="72" rx="8"/>
+  <text class="tb mid" x="350" y="138">hash the key</text>
+  <text class="ts mid" x="350" y="158">SHA-256 → mod 3</text>
+  <path class="line" d="M220 146H270" marker-end="url(#a-pb)"/>
+
+  <!-- transaction -->
+  <rect class="zone" x="480" y="52" width="360" height="248" rx="10"/>
+  <text class="tb" x="496" y="76">@Transactional  TopicIngestionService.ingest</text>
+
+  <rect class="vio" x="496" y="92" width="328" height="56" rx="6"/>
+  <text class="tm" x="508" y="114">INSERT INTO orders_partition_0</text>
+  <text class="ts" x="508" y="134">order-7 · created  → offset 1</text>
+
+  <rect class="vio" x="496" y="160" width="328" height="64" rx="6"/>
+  <text class="tm" x="508" y="182">INSERT INTO orders_partition_1</text>
+  <text class="ts" x="508" y="200">order-42 · created → offset 1</text>
+  <text class="ts" x="508" y="216">order-42 · paid    → offset 2</text>
+
+  <rect class="vio" x="496" y="236" width="328" height="56" rx="6"/>
+  <text class="tm" x="508" y="258">INSERT INTO orders_partition_2</text>
+  <text class="ts" x="508" y="278">user-1001 · signed up → offset 1</text>
+
+  <path class="line" d="M430 132H460V120H496" marker-end="url(#a-pb)"/>
+  <path class="line" d="M430 146H460V192H496" marker-end="url(#a-pb)"/>
+  <path class="line" d="M430 160H450V264H496" marker-end="url(#a-pb)"/>
+
+  <!-- outcome -->
+  <rect class="good" x="480" y="324" width="170" height="52" rx="8"/>
+  <text class="tb mid" x="565" y="348">all committed</text>
+  <text class="ts mid" x="565" y="366">202 Accepted</text>
+  <rect class="badb" x="670" y="324" width="170" height="52" rx="8"/>
+  <text class="tb mid" x="755" y="348">any insert fails</text>
+  <text class="ts mid" x="755" y="366">500, nothing stored</text>
+  <path class="line" d="M565 300V324" marker-end="url(#a-pb)"/>
+  <path class="line" d="M755 300V324" marker-end="url(#a-pb)"/>
+</svg>
+<figcaption><b>The tour's batch, as it was actually stored.</b> Each partition's messages go in one <code>batchUpdate</code>, in array order, so the two <code>order-42</code> messages keep their order: created at offset 1, paid at offset 2.</figcaption>
+</figure>
+
+<ol class="steps">
+  <li><strong><code>TopicIngestionController.ingestMessage</code></strong> calls <code>sanitize()</code> on each message: the timestamp defaults to now, and a blank <code>message</code> is rejected before anything is written.</li>
+  <li><strong><code>TopicIngestionService.ingest</code></strong> (annotated <code>@Transactional</code>) looks up the tenant and the topic, and returns 404 if either is missing.</li>
+  <li><strong>Each message gets a partition</strong> from <code>PartitionHashGenerator.getPartition(key, partitions)</code>, and becomes a <code>PartitionMessageDto</code>. Headers are serialized to a JSON string for the <code>msg_headers</code> column.</li>
+  <li><strong><code>PartitionIngestionFactory</code></strong> picks the writer for the topic's type: <code>ClassicPartitionIngestion</code> for <code>classic</code>, and a <code>NullPartitionIngestion</code> that silently drops the batch for anything else. Only <code>classic</code> topics can be created today, so the null writer is never reached.</li>
+  <li><strong>Each writer runs one <code>batchUpdate</code></strong>:<br><code>INSERT INTO t_&lt;user&gt;.&lt;topic&gt;_partition_&lt;n&gt; (timestamp, msg_key, msg_value, msg_headers) VALUES (?, ?, ?, ?::jsonb)</code>,<br>with key and value stored as UTF-8 bytes. Postgres assigns <code>msg_offset</code> from the table's sequence.</li>
+  <li><strong>The <code>streamgres.messages.ingested</code> counter</strong>, tagged with <code>user</code> and <code>topic</code>, grows by the batch size, and the controller returns 202.</li>
+</ol>
+
+<h2 id="hashing">How a key picks a partition</h2>
+<pre><code>partition = abs( first 4 bytes of SHA-256(key), read as a signed 32-bit int )  mod  partitions</code></pre>
+
+<p>Here is the calculation for two keys of the tour, on a 3-partition topic. The second one shows why <code>abs</code> is there: its first byte is above <code>0x7f</code>, so the int is negative.</p>
+
+<figure>
+<svg viewBox="0 0 860 260" role="img" aria-label="Worked hashing examples for order-42 and order-7">
+  <defs><marker id="a-h" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="head"/></marker></defs>
+  <text class="ts" x="20" y="28">key</text>
+  <text class="ts" x="160" y="28">first 4 bytes of SHA-256</text>
+  <text class="ts" x="350" y="28">as signed int</text>
+  <text class="ts" x="530" y="28">abs</text>
+  <text class="ts" x="700" y="28">mod 3</text>
+
+  <rect class="box" x="20" y="44" width="110" height="40" rx="6"/><text class="tm mid" x="75" y="69">order-42</text>
+  <rect class="box" x="160" y="44" width="160" height="40" rx="6"/><text class="tm mid" x="240" y="69">3b f8 b1 57</text>
+  <rect class="box" x="350" y="44" width="150" height="40" rx="6"/><text class="tm mid" x="425" y="69">1006154071</text>
+  <rect class="box" x="530" y="44" width="140" height="40" rx="6"/><text class="tm mid" x="600" y="69">1006154071</text>
+  <rect class="acc" x="700" y="44" width="140" height="40" rx="6"/><text class="ta mid" x="770" y="69">partition 1</text>
+  <path class="line" d="M130 64H160" marker-end="url(#a-h)"/>
+  <path class="line" d="M320 64H350" marker-end="url(#a-h)"/>
+  <path class="line" d="M500 64H530" marker-end="url(#a-h)"/>
+  <path class="line" d="M670 64H700" marker-end="url(#a-h)"/>
+
+  <rect class="box" x="20" y="110" width="110" height="40" rx="6"/><text class="tm mid" x="75" y="135">order-7</text>
+  <rect class="box" x="160" y="110" width="160" height="40" rx="6"/><text class="tm mid" x="240" y="135">df 8c f8 02</text>
+  <rect class="warnb" x="350" y="110" width="150" height="40" rx="6"/><text class="tm mid" x="425" y="135">-544409598</text>
+  <rect class="box" x="530" y="110" width="140" height="40" rx="6"/><text class="tm mid" x="600" y="135">544409598</text>
+  <rect class="acc" x="700" y="110" width="140" height="40" rx="6"/><text class="ta mid" x="770" y="135">partition 0</text>
+  <path class="line" d="M130 130H160" marker-end="url(#a-h)"/>
+  <path class="line" d="M320 130H350" marker-end="url(#a-h)"/>
+  <path class="line" d="M500 130H530" marker-end="url(#a-h)"/>
+  <path class="line" d="M670 130H700" marker-end="url(#a-h)"/>
+
+  <rect class="box" x="20" y="176" width="110" height="40" rx="6"/><text class="tm mid" x="75" y="201">user-1001</text>
+  <rect class="box" x="160" y="176" width="160" height="40" rx="6"/><text class="tm mid" x="240" y="201">bf 57 9e fa</text>
+  <rect class="warnb" x="350" y="176" width="150" height="40" rx="6"/><text class="tm mid" x="425" y="201">-1084776710</text>
+  <rect class="box" x="530" y="176" width="140" height="40" rx="6"/><text class="tm mid" x="600" y="201">1084776710</text>
+  <rect class="acc" x="700" y="176" width="140" height="40" rx="6"/><text class="ta mid" x="770" y="201">partition 2</text>
+  <path class="line" d="M130 196H160" marker-end="url(#a-h)"/>
+  <path class="line" d="M320 196H350" marker-end="url(#a-h)"/>
+  <path class="line" d="M500 196H530" marker-end="url(#a-h)"/>
+  <path class="line" d="M670 196H700" marker-end="url(#a-h)"/>
+
+  <rect class="warnb" x="350" y="232" width="18" height="14" rx="3"/>
+  <text class="ts" x="376" y="244">negative: the first byte is 0x80 or above</text>
+</svg>
+<figcaption><b>Real values.</b> These match where the tour's messages were stored, and what <code>partition-for</code> answers.</figcaption>
+</figure>
+
+<p>You can check it yourself in two ways:</p>
+<pre data-title="ask the broker"><code>curl 'http://localhost:8080/user/ADMIN/topic/orders/partition-for?key=order-42'
+<span class="out">{"key":"order-42","partition":1}</span></code></pre>
+<pre data-title="or compute it (python)"><code><span class="k">import</span> hashlib, struct
+
+<span class="k">def</span> partition_for(key: str, partitions: int) -> int:
+    first4 = hashlib.sha256(key.encode(<span class="s">"utf-8"</span>)).digest()[:<span class="n">4</span>]
+    as_int = struct.unpack(<span class="s">"&gt;i"</span>, first4)[<span class="n">0</span>]      <span class="c"># big-endian signed int, like the Java code</span>
+    <span class="k">return</span> abs(as_int) % partitions
+
+print(partition_for(<span class="s">"order-42"</span>, <span class="n">3</span>))   <span class="c"># 1</span></code></pre>
+
+<ul>
+  <li><strong>The same key always lands on the same partition</strong>, as long as the partition count does not change. Since the count is fixed at creation, that holds for a topic's whole life.</li>
+  <li><strong>Order is kept per key, not per topic.</strong> <code>order-42</code>'s events are in order in partition 1, but nothing orders them against <code>order-7</code>'s events in partition 0.</li>
+  <li><strong>No key means a random partition</strong>, drawn from 32 bytes of <code>SecureRandom.getInstanceStrong()</code>. Two keyless messages of one batch may land in different partitions.</li>
+</ul>
+<div class="warn"><p><code>getInstanceStrong()</code> may block on some Linux hosts while the kernel gathers entropy, which would stall keyless ingest. If you see slow keyless writes, this is the first place to look.</p></div>
+
+<h2 id="failures">Failures and retries</h2>
+<div class="table-scroll"><table>
+  <tr><th>Failure</th><th>HTTP result</th><th>Data written</th></tr>
+  <tr><td>Unknown tenant or topic</td><td>404, plain-text message</td><td>None</td></tr>
+  <tr><td>Body is not valid JSON</td><td>400</td><td>None</td></tr>
+  <tr><td>A blank <code>message</code></td><td>500 (no handler maps it to 400)</td><td>None</td></tr>
+  <tr><td>A partition insert fails</td><td>500 with the error text</td><td>None: the transaction rolls back every partition</td></tr>
+</table></div>
+<pre data-title="unknown topic, as returned"><code>curl -X POST localhost:8080/user/ADMIN/ingest/nope -H 'Content-Type: application/json' -d '[{"message":"x"}]'
+<span class="out">HTTP/1.1 404
+Topic nope does not exist!</span></code></pre>
+
+<div class="bug"><p><strong>The retries cannot succeed.</strong> <code>BasePartitionIngestion.ingest</code> retries a failed partition up to 3 more times. But the partition <code>JdbcTemplate</code> shares JPA's data source, so its statements join the surrounding transaction, and PostgreSQL refuses every statement in a transaction after one has failed. Once a statement has reached the database and failed, each retry fails with <em>current transaction is aborted</em>. The retries only add latency.</p></div>
+
+<div class="tip"><p>Because a batch is all-or-nothing, a producer can safely retry a whole batch after a 500: nothing from the failed attempt was stored. After a timeout with no response, though, the batch may have been committed, and retrying would store it twice. Consumers should be ready for duplicates either way (see <a href="consuming.html#offsets">at-least-once delivery</a>).</p></div>
+
+<div class="pager">
+  <a href="storage.html"><small>Previous</small>← Topics and storage</a>
+  <a class="next" href="consuming.html"><small>Next</small>Consuming over gRPC →</a>
+</div>
+</main>
+<nav class="toc" aria-label="On this page" hidden></nav>
+</div>
+</body>
+</html>

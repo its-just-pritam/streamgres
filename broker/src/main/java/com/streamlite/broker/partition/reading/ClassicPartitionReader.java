@@ -3,37 +3,40 @@ package com.streamlite.broker.partition.reading;
 import com.streamlite.broker.partition.dto.PartitionMessageDto;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.jdbc.core.RowMapper;
 
 import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.ZoneOffset;
 import java.util.List;
-import java.util.Optional;
 
+/**
+ * Reads a classic partition in strict offset order.
+ *
+ * Returns up to {@code limit} messages with {@code msg_offset} greater than the committed offset,
+ * oldest offset first, so every message is delivered once per consumer in the order it was
+ * written. Headers and priority are not read.
+ */
 @Slf4j
 public class ClassicPartitionReader extends BasePartitionReader {
 
+    /**
+     * @param offset last offset already consumed; the page starts after it
+     * @param limit maximum number of messages to return
+     */
+    public ClassicPartitionReader(String tablePrefix, Integer partition, Long offset, Integer limit) {
 
-    public ClassicPartitionReader(String topicName, Integer partition, Long offset, Integer limit) {
-
-        String partitionName = topicName + "_" + "partition" + "_" + partition;
+        String partitionName = tablePrefix + "_" + "partition" + "_" + partition;
+        // Ordered by offset only: a timestamp-based lower bound would skip messages
+        // that were produced with an older timestamp than an earlier offset
         this.readerQuery = String.format("""
-            WITH boundary_time AS (
-                SELECT timestamp AS ts
-                FROM %s
-                WHERE msg_offset >= %s
-                LIMIT 1
-            )
             SELECT * FROM %s
-            WHERE timestamp >= (SELECT ts FROM boundary_time)
-            AND msg_offset > %s
+            WHERE msg_offset > %d
             ORDER BY msg_offset ASC
-            LIMIT %s;
+            LIMIT %d;
             """,
-            partitionName,
-            offset,
             partitionName,
             offset,
             limit
@@ -43,19 +46,22 @@ public class ClassicPartitionReader extends BasePartitionReader {
     @Override
     public List<PartitionMessageDto> read(JdbcTemplate datastoreTemplate) {
 
-        return datastoreTemplate.query(readerQuery, (resultSet, rowNum) -> {
-            try {
-                return PartitionMessageDto.builder()
-                        .msgKey(new String(resultSet.getBinaryStream("msg_key").readAllBytes()))
-                        .msgValue(new String(resultSet.getBinaryStream("msg_value").readAllBytes()))
-                        .offset(resultSet.getLong("msg_offset"))
-                        .timestamp(resultSet.getTimestamp("timestamp").toInstant().atOffset(ZoneOffset.UTC))
-                        .build();
-            } catch (IOException e) {
-                throw new RuntimeException(e);
-            }
-        });
+        return datastoreTemplate.query(readerQuery, (resultSet, rowNum) -> PartitionMessageDto.builder()
+                .msgKey(readText(resultSet, "msg_key"))
+                .msgValue(readText(resultSet, "msg_value"))
+                .offset(resultSet.getLong("msg_offset"))
+                .timestamp(resultSet.getTimestamp("timestamp").toInstant().atOffset(ZoneOffset.UTC))
+                .build());
 
+    }
+
+    /** Decodes a {@code BYTEA} column as UTF-8, returning {@code null} for SQL NULL. */
+    private static String readText(ResultSet resultSet, String column) throws SQLException {
+        try (InputStream stream = resultSet.getBinaryStream(column)) {
+            return stream == null ? null : new String(stream.readAllBytes(), StandardCharsets.UTF_8);
+        } catch (IOException e) {
+            throw new RuntimeException(e);
+        }
     }
 
 }

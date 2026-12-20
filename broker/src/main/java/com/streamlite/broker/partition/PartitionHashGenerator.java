@@ -7,8 +7,26 @@ import java.security.SecureRandom;
 import java.time.Instant;
 import java.util.Optional;
 
+/**
+ * Maps a message key to a partition index.
+ *
+ * Keyed messages always land on the same partition for a given partition count, which is what
+ * gives per-key ordering. Messages without a key are spread randomly across partitions.
+ */
 public class PartitionHashGenerator {
 
+    /**
+     * Picks the partition for a message.
+     *
+     * The first four bytes of the key's SHA-256 digest are read as an int and taken modulo the
+     * partition count. A {@code null} key uses 32 random bytes instead, so the choice is not
+     * repeatable. If SHA-256 or the strong RNG is unavailable it falls back to
+     * {@link String#hashCode()} (or a random int for a {@code null} key).
+     *
+     * @param messageKey the message key, may be {@code null}
+     * @param partitions the topic's partition count, must be positive
+     * @return a partition index in {@code [0, partitions)}
+     */
     public static int getPartition(String messageKey, Integer partitions) {
 
         byte[] keyBytes;

@@ -7,10 +7,24 @@ import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.Primary;
 import org.springframework.jdbc.core.JdbcTemplate;
 
 import javax.sql.DataSource;
 
+/**
+ * Connection pool for the broker's single PostgreSQL/TimescaleDB database, which holds both
+ * metadata (users, topics, consumer offsets) and the per-partition message hypertables.
+ *
+ * Connection settings come from the {@code main.datasource.*} properties (host, port,
+ * database, username, password, driver-class-name). Because this declares a
+ * {@link DataSource} bean, Spring Boot's auto-configured datasource backs off, so JPA
+ * repositories run on this same pool.
+ *
+ * Both beans here are {@link Primary}: an unqualified {@link DataSource} or {@link JdbcTemplate}
+ * (JPA included) gets this pool, not the consumers' read-only one in
+ * {@link ConsumerDatastoreConfiguration}.
+ */
 @Configuration
 public class DatastoreConfiguration {
 
@@ -27,6 +41,11 @@ public class DatastoreConfiguration {
     @Value("${main.datasource.driver-class-name}")
     private String driver;
 
+    /**
+     * Hikari pool on {@code jdbc:postgresql://host:port/database}, with at most 10 connections,
+     * 2 kept idle, and 30 second idle and connection-acquisition timeouts.
+     */
+    @Primary
     @Bean("mainDataSource")
     public DataSource mainDataSource() {
 
@@ -37,6 +56,8 @@ public class DatastoreConfiguration {
         config.setUsername(username);
         config.setPassword(password);
         config.setDriverClassName(driver);
+        config.setPoolName("main-pool");
+        config.addDataSourceProperty("ApplicationName", "streamgres-main");
 
         // Optional tuning
         config.setMaximumPoolSize(10);
@@ -47,6 +68,11 @@ public class DatastoreConfiguration {
         return new HikariDataSource(config);
     }
 
+    /**
+     * {@link JdbcTemplate} on {@code mainDataSource}, used for raw SQL against the partition
+     * tables (whose names are built at runtime, so they can't be JPA entities).
+     */
+    @Primary
     @Bean("datastoreTemplate")
     public JdbcTemplate datastoreTemplate(
             @Autowired

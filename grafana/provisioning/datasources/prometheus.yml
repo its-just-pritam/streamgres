@@ -1,0 +1,14 @@
+# Prometheus, as seen from inside the compose network. The fixed uid lets the dashboards in
+# grafana/dashboards refer to it by name.
+apiVersion: 1
+
+datasources:
+  - name: Prometheus
+    uid: prometheus
+    type: prometheus
+    access: proxy
+    url: http://prometheus:9090
+    isDefault: true
+    editable: false
+    jsonData:
+      timeInterval: 5s   # matches the scrape interval in prometheus/prometheus.yml

@@ -2,6 +2,9 @@ package com.streamlite.broker.user.exception;
 
 import lombok.Getter;
 
+/**
+ * No user is registered for the given tenant id. Topic controllers map it to 404.
+ */
 @Getter
 public class UserNotFoundException extends RuntimeException {
 

@@ -5,6 +5,9 @@ import lombok.EqualsAndHashCode;
 import lombok.Getter;
 import org.springframework.http.HttpStatus;
 
+/**
+ * The topic does not exist for the user. Topic controllers map it to 404.
+ */
 @Getter
 public class TopicNotFoundException extends RuntimeException {
 

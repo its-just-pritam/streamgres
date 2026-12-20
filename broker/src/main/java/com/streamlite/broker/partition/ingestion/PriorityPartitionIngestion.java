@@ -5,12 +5,24 @@ import com.streamlite.broker.partition.dto.PartitionMessageDto;
 import java.util.ArrayList;
 import java.util.List;
 
+/**
+ * Appends messages to a priority partition table, storing each message's {@code priority}
+ * alongside it.
+ *
+ * Unlike {@link ClassicPartitionIngestion}, values are formatted directly into one
+ * {@code INSERT} per message rather than bound as parameters, so quotes in a key, value or
+ * header break the statement.
+ */
 public class PriorityPartitionIngestion extends BasePartitionIngestion {
 
-    public PriorityPartitionIngestion(String topicName, Integer partition, List<PartitionMessageDto> partitionMessageDtoList) {
+    /**
+     * Prepares one insert per message for {@code <tablePrefix>_partition_<partition>} (the prefix is the schema-qualified topic name); nothing is
+     * written until {@link #ingest}.
+     */
+    public PriorityPartitionIngestion(String tablePrefix, Integer partition, List<PartitionMessageDto> partitionMessageDtoList) {
 
         ingestionQueries = new ArrayList<>();
-        String partitionName = topicName + "_" + "partition" + "_" + partition;
+        String partitionName = tablePrefix + "_" + "partition" + "_" + partition;
 
         for(PartitionMessageDto partitionMessageDto: partitionMessageDtoList) {
 

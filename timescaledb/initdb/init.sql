@@ -1,19 +1,27 @@
 -- init.sql: creates schema and hypertable for operations (ops)
 CREATE EXTENSION IF NOT EXISTS timescaledb CASCADE;
 
-CREATE TABLE topic_user (
+CREATE TABLE app_user (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
 
     -- Tenant info (optional but common in SaaS)
     tenant_id TEXT UNIQUE NOT NULL,
-    public_key_pem TEXT NOT NULL,
+    public_key_pem TEXT,
+
+    -- Credentials: BCrypt hash of the console password, SHA-256 (hex) of the producer client secret
+    password_hash TEXT,
+    client_secret_hash TEXT,
+    client_secret_created_at TIMESTAMPTZ,
 
     -- Metadata
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
-INSERT INTO topic_user (tenant_id, public_key_pem)
+-- Producers and gRPC consumers are looked up by the hash of the client secret they present
+CREATE UNIQUE INDEX app_user_client_secret_hash_idx ON app_user (client_secret_hash);
+
+INSERT INTO app_user (tenant_id, public_key_pem)
 VALUES (
     'ADMIN',
     '-----BEGIN PUBLIC KEY-----
@@ -30,7 +38,7 @@ CREATE TABLE topic_metadata (
     topic_name TEXT NOT NULL,
     description TEXT,
     environment TEXT CHECK (environment IN ('dev', 'staging', 'prod')),
-    user_id UUID NOT NULL REFERENCES topic_user(id) ON DELETE CASCADE,
+    user_id UUID NOT NULL REFERENCES app_user(id) ON DELETE CASCADE,
 
     partitions INT NOT NULL DEFAULT 1,
     replication_factor INT NOT NULL,
@@ -79,7 +87,7 @@ CREATE TABLE deleted_topic_metadata (
 CREATE TABLE consumer_metadata (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     name TEXT NOT NULL,
-    user_id UUID NOT NULL REFERENCES topic_user(id) ON DELETE CASCADE,
+    user_id UUID NOT NULL REFERENCES app_user(id) ON DELETE CASCADE,
     topic_id UUID NOT NULL REFERENCES topic_metadata(id) ON DELETE CASCADE,
     
     partition_id INT NOT NULL,

@@ -9,13 +9,25 @@ import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Optional;
 
+/**
+ * Reads a priority partition, highest priority first.
+ *
+ * Selects messages after the committed offset (and at or after the timestamp of some row with
+ * {@code msg_offset >= offset}) and returns up to {@code limit} of them ordered by
+ * {@code priority} descending. Order is not by offset and has no tiebreaker within a priority,
+ * so delivery is not FIFO the way the classic type is.
+ */
 @Slf4j
 public class PriorityPartitionReader extends BasePartitionReader {
 
 
-    public PriorityPartitionReader(String topicName, Integer partition, Long offset, Integer limit) {
+    /**
+     * @param offset last offset already consumed
+     * @param limit maximum number of messages to return
+     */
+    public PriorityPartitionReader(String tablePrefix, Integer partition, Long offset, Integer limit) {
 
-        String partitionName = topicName + "_" + "partition" + "_" + partition;
+        String partitionName = tablePrefix + "_" + "partition" + "_" + partition;
         this.readerQuery = String.format("""
             WITH boundary_time AS (
                 SELECT timestamp AS ts
