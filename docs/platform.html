@@ -1,0 +1,301 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Console and live consumer · Streamgres documentation</title>
+<link rel="icon" href="assets/logo.png">
+<link rel="stylesheet" href="assets/style.css">
+<script src="assets/theme.js"></script>
+<script src="assets/toc.js" defer></script>
+</head>
+<body>
+<header class="topbar"><div class="topbar-inner"><a class="topbar-brand" href="/"><img src="assets/logo.png" width="28" height="28" alt="">Streamgres</a><nav class="topbar-links" aria-label="Site"><a href="/#features">Features</a><a href="index.html" aria-current="page">Docs</a></nav><button class="topbar-theme" type="button" aria-label="Switch theme"></button></div></header>
+<div class="layout">
+<!--NAV:platform--><aside class="sidebar"><a class="guide-title" href="index.html">Documentation</a><nav><ol><li><a href="index.html">Overview</a></li><li><a href="storage.html">Topics and storage</a></li><li><a href="producing.html">Producing</a></li><li><a href="consuming.html">Consuming over gRPC</a></li><li><a href="platform.html" class="current">Console and live consumer</a><ol><li><a href="#read-api">The read API</a></li><li><a href="#lag">Lag and group state</a></li><li><a href="#reset">Offset reset</a></li><li><a href="#live">The live consumer</a></li></ol></li><li><a href="operations.html">Operations</a></li><li><a href="known-issues.html">Known issues</a></li><li><a href="roadmap.html">Roadmap: distributed</a></li><li><a href="reference.html">API reference</a></li></ol></nav></aside><!--/NAV-->
+<main>
+
+<h1>Console and live consumer</h1>
+<p class="lede">The <code>platform</code> package is the backend of the web console. It is a read model computed on demand from the partition tables and the broker's session maps, plus two things that act: an offset reset, and a live consumer that lets a browser join a group over Server-Sent Events.</p>
+
+<h2 id="read-api">The read API</h2>
+<p><code>PlatformController</code> and <code>PlatformService</code> never change messages. Errors come back as <code>{"error": "..."}</code>.</p>
+<div class="table-scroll"><table>
+  <tr><th>Endpoint</th><th>Returns</th></tr>
+  <tr><td><code>GET /tenants</code></td><td>All tenant ids, for the console's tenant picker</td></tr>
+  <tr><td><code>GET /user/{t}/overview</code></td><td>Totals, and every topic with partition stats, total lag and live members</td></tr>
+  <tr><td class="wrap"><code>GET /user/{t}/performance?range=&amp;topic=</code></td><td>The Performance page: produced and delivered per second, ingest and read latency percentiles (ms), lag and refused calls over <code>15m</code>, <code>1h</code>, <code>6h</code> or <code>24h</code>, read by the broker from Prometheus with the tenant filled in. <code>topic</code> (optional) narrows every series to one topic, 404 if the tenant has no such topic; refusals of calls with an unknown session are then left out, as they have no topic. The <code>ADMIN</code> tenant also gets whole-broker CPU, heap, database connections and open gRPC calls. <code>available: false</code> with a <code>message</code> when Prometheus is not configured or not answering</td></tr>
+  <tr><td><code>GET /user/{t}/topic/{topic}/stats</code></td><td>The same for one topic, per partition</td></tr>
+  <tr><td class="wrap"><code>GET /user/{t}/topic/{topic}/partition-for?key=</code></td><td>Which partition a key hashes to (the same function as ingest)</td></tr>
+  <tr><td class="wrap"><code>GET /user/{t}/topic/{topic}/messages?partition=&amp;from=&amp;limit=</code></td><td>A page of messages</td></tr>
+  <tr><td><code>GET /user/{t}/topic/{topic}/groups</code></td><td>Every consumer group with state, members and lag</td></tr>
+  <tr><td class="wrap"><code>GET /user/{t}/topic/{topic}/consumer/{g}/lag</code></td><td>One group's per-partition lag and owners</td></tr>
+  <tr><td class="wrap"><code>POST /user/{t}/topic/{topic}/consumer/{g}/offsets</code></td><td>Reset a group's committed offsets</td></tr>
+  <tr><td><code>GET /user/{t}/sessions</code></td><td>Every session the broker holds for the tenant</td></tr>
+</table></div>
+
+<h3 id="stats">Partition stats</h3>
+<p>For each partition table the service runs one query, <code>SELECT min(msg_offset), max(msg_offset), max(timestamp)</code>, and derives the earliest and latest offset, the latest timestamp, and a message count of <code>latest − earliest + 1</code>. The count is approximate, since gaps in the offset sequence are counted too. Size on disk comes from <code>hypertable_size(table)</code>. A partition that cannot be read is marked <code>"available": false</code> instead of failing the page.</p>
+<pre data-title="curl localhost:8080/user/ADMIN/topic/orders/stats  (formatted, partition 2 omitted)"><code><span class="out">{
+  "topic": { "name": "orders", "type": "classic", "partitions": 3, "retentionHours": 168,
+             "cleanupPolicy": "delete", "environment": "dev", "messages": 4,
+             "consumerGroups": 1, "totalLag": 4, "liveMembers": 0, … },
+  "totalSizeBytes": 221184,
+  "partitions": [
+    { "partition": 0, "earliestOffset": 1, "latestOffset": 1, "messages": 1, "sizeBytes": 73728, "available": true, … },
+    { "partition": 1, "earliestOffset": 1, "latestOffset": 2, "messages": 2, "sizeBytes": 73728, "available": true, … },
+    …
+  ]
+}</span></code></pre>
+
+<h3 id="browse">Browsing messages</h3>
+<p><code>limit</code> is clamped to 1–500. Browsing reads tables directly and never touches any group's offsets.</p>
+<ul>
+  <li><strong>With <code>from</code></strong>: <code>WHERE msg_offset &gt;= from ORDER BY msg_offset ASC LIMIT n</code>. Use it to page forward: the next page starts at the last offset + 1.</li>
+  <li><strong>Without <code>from</code></strong>: the newest <code>n</code> messages, returned in ascending order.</li>
+  <li><strong>Without <code>partition</code></strong>: the newest messages across all partitions.</li>
+</ul>
+<p>Keys and values are decoded as UTF-8 for display. An example response is in the <a href="index.html#tour">tour</a>.</p>
+
+<h2 id="lag">Lag and group state</h2>
+<figure>
+<svg viewBox="0 0 860 210" role="img" aria-label="Lag is latest minus committed">
+  <defs><marker id="a-lag" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="whead"/></marker></defs>
+  <text class="th" x="20" y="28">lag = max(0, latest − committed)</text>
+  <rect class="good" x="20" y="70" width="40" height="40" rx="4"/><text class="tm mid" x="40" y="95">1</text>
+  <rect class="good" x="64" y="70" width="40" height="40" rx="4"/><text class="tm mid" x="84" y="95">2</text>
+  <rect class="good" x="108" y="70" width="40" height="40" rx="4"/><text class="tm mid" x="128" y="95">3</text>
+  <rect class="warnb" x="152" y="70" width="40" height="40" rx="4"/><text class="tm mid" x="172" y="95">4</text>
+  <rect class="warnb" x="196" y="70" width="40" height="40" rx="4"/><text class="tm mid" x="216" y="95">5</text>
+  <rect class="warnb" x="240" y="70" width="40" height="40" rx="4"/><text class="tm mid" x="260" y="95">6</text>
+  <rect class="warnb" x="284" y="70" width="40" height="40" rx="4"/><text class="tm mid" x="304" y="95">7</text>
+  <path class="aline" d="M150 60V120"/><text class="ta mid" x="150" y="54">committed 3</text>
+  <path class="line" d="M326 60V120"/><text class="tb mid" x="326" y="54">latest 7</text>
+  <path class="wline" d="M156 136H320" marker-start="url(#a-lag)" marker-end="url(#a-lag)"/>
+  <text class="tw mid" x="238" y="158">lag 4</text>
+
+  <text class="tb" x="420" y="66">Group state shown by the console</text>
+  <text class="tw" x="420" y="94">REBALANCING</text><text class="ts" x="540" y="94">the broker's consumerStateMap says so</text>
+  <text class="tg" x="420" y="120">ACTIVE</text><text class="ts" x="540" y="120">otherwise, with at least one live member</text>
+  <text class="tb" x="420" y="146" style="fill:var(--ink-soft)">EMPTY</text><text class="ts" x="540" y="146">otherwise</text>
+  <text class="ts" x="420" y="182">An empty or unreadable partition has lag 0.</text>
+</svg>
+</figure>
+<p>A partition counts as having a live member when all of these hold:</p>
+<ul>
+  <li>its <code>LivePartition</code> has a session,</li>
+  <li>that session is still in <code>activeSessions</code>,</li>
+  <li>and <code>lastUpdated + timeout</code> (300 s when unset) is in the future.</li>
+</ul>
+<p>Here is the <code>billing</code> group while one live consumer held every partition, none acked yet:</p>
+<pre data-title="curl localhost:8080/user/ADMIN/topic/orders/consumer/billing/lag  (formatted, trimmed)"><code><span class="out">{
+  "name": "billing", "topic": "orders", "state": "ACTIVE", "members": 1, "totalLag": 4,
+  "partitions": [
+    { "partition": 0, "committedOffset": 0, "latestOffset": 1, "lag": 1,
+      "instanceId": "billing-1", "session": "771b0c64-…", "live": true, … },
+    { "partition": 1, "committedOffset": 0, "latestOffset": 2, "lag": 2,
+      "instanceId": "billing-1", "session": "53016b22-…", "live": true, … },
+    { "partition": 2, "committedOffset": 0, "latestOffset": 1, "lag": 1,
+      "instanceId": "billing-1", "session": "2010cfd8-…", "live": true, … }
+  ]
+}</span></code></pre>
+<p>The service copies a group's partition map before reading it, because gRPC threads change those maps at the same time.</p>
+
+<h2 id="reset">Offset reset</h2>
+<p><code>POST …/consumer/{g}/offsets</code> moves a group's committed offsets: to replay a topic, to skip a backlog, or to retry from a known point. It takes a JSON body:</p>
+<div class="table-scroll"><table>
+  <tr><th>Field</th><th>Meaning</th></tr>
+  <tr><td><code>position</code></td><td><code>earliest</code> (the default), <code>latest</code> or <code>offset</code>; case-insensitive</td></tr>
+  <tr><td><code>offset</code></td><td>The value to set, with <code>position: "offset"</code></td></tr>
+  <tr><td><code>partition</code></td><td>One partition; omit to reset every partition</td></tr>
+</table></div>
+
+<figure>
+<svg viewBox="0 0 860 200" role="img" aria-label="Where each reset position puts the committed offset">
+  <defs><marker id="a-rs" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="ahead"/></marker></defs>
+  <text class="th" x="20" y="28">A partition holding offsets 41–48 (older ones already dropped)</text>
+  <rect class="cell" x="160" y="80" width="56" height="40" rx="4"/><text class="tm mid" x="188" y="105">41</text>
+  <rect class="cell" x="220" y="80" width="56" height="40" rx="4"/><text class="tm mid" x="248" y="105">42</text>
+  <rect class="cell" x="280" y="80" width="56" height="40" rx="4"/><text class="tm mid" x="308" y="105">43</text>
+  <rect class="cell" x="340" y="80" width="56" height="40" rx="4"/><text class="tm mid" x="368" y="105">44</text>
+  <rect class="cell" x="400" y="80" width="56" height="40" rx="4"/><text class="tm mid" x="428" y="105">45</text>
+  <rect class="cell" x="460" y="80" width="56" height="40" rx="4"/><text class="tm mid" x="488" y="105">46</text>
+  <rect class="cell" x="520" y="80" width="56" height="40" rx="4"/><text class="tm mid" x="548" y="105">47</text>
+  <rect class="cell" x="580" y="80" width="56" height="40" rx="4"/><text class="tm mid" x="608" y="105">48</text>
+
+  <path class="aline" d="M157 74V128"/>
+  <text class="ta mid" x="157" y="68">earliest → 40</text>
+  <text class="ts mid" x="157" y="148">next read: 41</text>
+
+  <path class="aline" d="M337 74V128"/>
+  <text class="ta mid" x="337" y="68">offset 43 → 43</text>
+  <text class="ts mid" x="337" y="148">next read: 44</text>
+
+  <path class="aline" d="M637 74V128"/>
+  <text class="ta mid" x="637" y="68">latest → 48</text>
+  <text class="ts mid" x="637" y="148">only new messages</text>
+
+  <text class="ts" x="20" y="186">The committed offset is the last message processed, so "earliest" stores one below the oldest offset.</text>
+</svg>
+</figure>
+<ul>
+  <li><code>earliest</code>: one below the oldest retained offset (0 for an empty partition).</li>
+  <li><code>latest</code>: the newest offset (unchanged if the partition is empty).</li>
+  <li><code>offset</code>: the value given. Results are clamped to at least 0, and each row's <code>leader_broker</code> is cleared.</li>
+</ul>
+<p>A reset is refused while the group has live members, because they would overwrite it with their next ack:</p>
+<pre data-title="request and response, as returned"><code>curl -X POST localhost:8080/user/ADMIN/topic/orders/consumer/billing/offsets \
+  -H 'Content-Type: application/json' -d '{"position": "earliest"}'
+<span class="out">HTTP/1.1 409
+{"error":"Consumer group billing has live members. Stop them before resetting offsets."}</span></code></pre>
+<p>Once they stopped, resetting partition 1 to offset 1 returned the group's new status (trimmed):</p>
+<pre data-title="request and response"><code>curl -X POST localhost:8080/user/ADMIN/topic/orders/consumer/billing/offsets \
+  -H 'Content-Type: application/json' -d '{"partition": 1, "position": "offset", "offset": 1}'
+<span class="out">{"name":"billing","topic":"orders","state":"EMPTY","members":0,"totalLag":3,
+ "partitions":[…,{"partition":1,"committedOffset":1,"latestOffset":2,"lag":1,…},…]}</span></code></pre>
+
+<h2 id="live">The live consumer</h2>
+<p>The console's Live page lets you join a group from the browser. A browser cannot speak gRPC, so the broker does it on its behalf: <code>LiveConsumerService</code> acts as an ordinary group member and relays what it receives as Server-Sent Events.</p>
+
+<figure>
+<svg viewBox="0 0 860 290" role="img" aria-label="The browser consumes through the same gRPC service, called in process">
+  <defs><marker id="a-lv" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="head"/></marker></defs>
+  <rect class="box" x="20" y="40" width="170" height="104" rx="8"/>
+  <text class="tb" x="34" y="64">Browser (Live page)</text>
+  <text class="tms" x="34" y="84">EventSource …/live</text>
+  <text class="tms" x="34" y="102">POST …/live/ack</text>
+  <text class="tms" x="34" y="120">POST …/live/{id}/stop</text>
+
+  <rect class="box" x="230" y="40" width="170" height="104" rx="8"/>
+  <text class="tb" x="244" y="64">PlatformController</text>
+  <text class="ts" x="244" y="84">SseEmitter(0L):</text>
+  <text class="ts" x="244" y="100">no server timeout</text>
+
+  <rect class="acc" x="440" y="40" width="190" height="104" rx="8"/>
+  <text class="tb" x="454" y="64">LiveConsumerService</text>
+  <text class="ts" x="454" y="84">a tick every pollMs</text>
+  <text class="ts" x="454" y="100">ensureAssignment, poll</text>
+  <text class="ts" x="454" y="116">dedupe, auto-ack</text>
+
+  <rect class="box" x="670" y="40" width="170" height="104" rx="8"/>
+  <text class="tb" x="684" y="64">gRPC service impl</text>
+  <text class="ts" x="684" y="84">join · refresh · pulse</text>
+  <text class="ts" x="684" y="100">listen · ack · leave</text>
+  <text class="ts" x="684" y="116">same session maps</text>
+
+  <rect class="box" x="440" y="200" width="190" height="52" rx="8"/>
+  <text class="tb mid" x="535" y="231">gRPC clients :9090</text>
+  <rect class="vio" x="690" y="200" width="150" height="52" rx="8"/>
+  <text class="tb mid" x="765" y="231">TimescaleDB</text>
+
+  <path class="line" d="M190 92H230" marker-start="url(#a-lv)" marker-end="url(#a-lv)"/>
+  <path class="line" d="M400 92H440" marker-start="url(#a-lv)" marker-end="url(#a-lv)"/>
+  <path class="line" d="M630 92H670" marker-end="url(#a-lv)"/>
+  <text class="ts mid" x="650" y="84">Java</text>
+  <path class="line" d="M630 226H660V144" marker-end="url(#a-lv)"/>
+  <text class="ts" x="560" y="186">over the network</text>
+  <path class="line" d="M765 144V200" marker-end="url(#a-lv)"/>
+  <text class="ts" x="20" y="186">events flow back: status · assignment · message · error</text>
+  <text class="ts" x="20" y="204">and a :ping comment on quiet ticks</text>
+</svg>
+<figcaption><b>No gRPC connection is opened.</b> The live consumer calls <code>ConsumerStreamingServiceImpl</code> directly, passing a small <code>Collector</code> that gathers the responses. So it is a member like any other: it takes partitions in a rebalance, shows up in <code>/sessions</code>, and has the same session timeout. Because it skips the gRPC interceptor, it runs each call as the signed-in tenant (<code>GrpcAuth.runAs</code>), and the service applies the same tenant checks as for a client sending a secret. It works whether or not <code>GRPC_AUTH_REQUIRED</code> is set.</figcaption>
+</figure>
+
+<h3>Opening a stream</h3>
+<p><code>GET /user/{t}/topic/{topic}/consumer/{g}/live</code> returns <code>text/event-stream</code>.</p>
+<div class="table-scroll"><table>
+  <tr><th>Parameter</th><th>Default</th><th>Meaning</th></tr>
+  <tr><td><code>instanceId</code></td><td>random</td><td>The member's id. Reuse it to resume as the same instance.</td></tr>
+  <tr><td><code>autoAck</code></td><td><code>true</code></td><td>Ack each batch as soon as it is sent to the browser.</td></tr>
+  <tr><td><code>pollMs</code></td><td><code>1000</code></td><td>Tick interval, never below 250 ms.</td></tr>
+  <tr><td><code>timeoutSeconds</code></td><td><code>60</code></td><td>Session timeout sent on join; the broker raises it to at least 300 s.</td></tr>
+</table></div>
+<p>An unknown tenant, topic or group gives a 404 before the stream opens. Once open, the stream ends only when the browser disconnects, <code>stop</code> is called, a send fails, or an error occurs.</p>
+
+<h3>Events</h3>
+<div class="table-scroll"><table>
+  <tr><th>Event</th><th>Payload</th><th>When</th></tr>
+  <tr><td><code>status</code></td><td><code>state</code>: <code>JOINING</code>, <code>CONSUMING</code>, <code>REBALANCING</code>, <code>IDLE</code> or <code>LEFT</code></td><td>On every state change</td></tr>
+  <tr><td><code>assignment</code></td><td>The partitions and sessions held now</td><td>After a join or refresh</td></tr>
+  <tr><td><code>message</code></td><td>partition, offset, key, value (UTF-8), timestamp, session, acked</td><td>Per message</td></tr>
+  <tr><td><code>error</code></td><td><code>message</code></td><td>A failure; the stream then ends</td></tr>
+</table></div>
+<p>On a tick with nothing to send, a <code>:ping</code> comment is written. It keeps proxies from closing the idle connection, and makes a dead browser show up as a failed send. A full captured stream is in the <a href="index.html#tour">tour</a>.</p>
+
+<p>Consuming from your own page takes a few lines of JavaScript:</p>
+<pre data-title="javascript"><code><span class="k">const</span> base = <span class="s">'/api/user/ADMIN'</span>;   <span class="c">// through the console's nginx proxy</span>
+<span class="k">const</span> es = <span class="k">new</span> EventSource(<span class="s">`${base}/topic/orders/consumer/billing/live?instanceId=dash-1&amp;autoAck=false`</span>);
+
+es.addEventListener(<span class="s">'assignment'</span>, e =&gt; console.log(<span class="s">'owns'</span>, JSON.parse(e.data).partitions));
+es.addEventListener(<span class="s">'status'</span>, e =&gt; console.log(<span class="s">'state'</span>, JSON.parse(e.data).state));
+es.addEventListener(<span class="s">'message'</span>, <span class="k">async</span> e =&gt; {
+  <span class="k">const</span> m = JSON.parse(e.data);
+  console.log(m.partition, m.offset, m.key, m.value);
+  <span class="c">// with autoAck=false, commit it yourself once handled</span>
+  <span class="k">await</span> fetch(<span class="s">`${base}/live/ack`</span>, {
+    method: <span class="s">'POST'</span>, headers: { <span class="s">'Content-Type'</span>: <span class="s">'application/json'</span> },
+    body: JSON.stringify({ session: m.session, partition: m.partition, offset: m.offset }),
+  });   <span class="c">// → {"connected": true}</span>
+});
+
+<span class="c">// leave cleanly (this resets the group for every member)</span>
+window.addEventListener(<span class="s">'beforeunload'</span>, () =&gt; navigator.sendBeacon(<span class="s">`${base}/live/dash-1/stop`</span>));</code></pre>
+
+<h3 id="tick">One tick</h3>
+<figure>
+<svg viewBox="0 0 860 330" role="img" aria-label="What one tick of the live consumer does">
+  <defs><marker id="a-tk" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="head"/></marker></defs>
+  <rect class="box" x="20" y="20" width="200" height="56" rx="8"/>
+  <text class="tb" x="34" y="44">every pollMs</text>
+  <text class="ts" x="34" y="62">4 shared scheduler threads</text>
+
+  <polygon class="box" points="320,48 420,12 520,48 420,84"/>
+  <text class="t mid" x="420" y="45">all held sessions</text>
+  <text class="t mid" x="420" y="61">still registered?</text>
+  <path class="line" d="M220 48H320" marker-end="url(#a-tk)"/>
+
+  <rect class="acc" x="620" y="20" width="220" height="56" rx="8"/>
+  <text class="tb" x="634" y="44">poll</text>
+  <text class="ts" x="634" y="62">listen, dedupe, send</text>
+  <path class="line" d="M520 48H620" marker-end="url(#a-tk)"/><text class="ts mid" x="570" y="40">yes</text>
+
+  <rect class="box" x="320" y="130" width="200" height="56" rx="8"/>
+  <text class="tb" x="334" y="154">refresh</text>
+  <text class="ts" x="334" y="172">if it was assigned before</text>
+  <path class="line" d="M420 84V130" marker-end="url(#a-tk)"/><text class="ts" x="428" y="112">no</text>
+  <path class="line" d="M520 158H730V76" marker-end="url(#a-tk)"/><text class="ts" x="560" y="150">got sessions</text>
+
+  <rect class="box" x="320" y="230" width="200" height="56" rx="8"/>
+  <text class="tb" x="334" y="254">join</text>
+  <text class="ts" x="334" y="272">at most once every 3 s</text>
+  <path class="line" d="M420 186V230" marker-end="url(#a-tk)"/><text class="ts" x="428" y="212">nothing</text>
+  <path class="line" d="M520 258H760V76" marker-end="url(#a-tk)"/><text class="ts" x="560" y="250">got partitions</text>
+
+  <rect class="warnb" x="20" y="186" width="220" height="44" rx="8"/>
+  <text class="tb" x="34" y="213">REBALANCING: retry later</text>
+  <rect class="badb" x="20" y="250" width="220" height="56" rx="8"/>
+  <text class="tb" x="34" y="274">IDLE: no partition free</text>
+  <text class="ts" x="34" y="292">stays idle until reopened</text>
+  <path class="line" d="M320 250H280V208H240" marker-end="url(#a-tk)"/>
+  <path class="line" d="M320 270H240" marker-end="url(#a-tk)"/>
+</svg>
+</figure>
+<ol class="steps">
+  <li><strong>ensureAssignment.</strong> If every session it holds is still in <code>activeSessions</code>, there is nothing to do. Otherwise, if it was assigned before, it calls <code>refresh</code> to learn its partitions after a rebalance. If that gives nothing, it calls <code>join</code>, at most once every 3 s. A join answered with <code>REBALANCING</code> is retried later. A join that yields no partition (more members than partitions) moves to <strong>IDLE</strong>, and the stream stays idle until the browser opens a new one.</li>
+  <li><strong>poll.</strong> <code>listen</code> on each held partition. Each <code>listen</code> heartbeat also keeps its session alive, so the loop never calls <code>pulse</code>. Messages at or below the highest offset already delivered on that partition are skipped (the <code>delivered</code> map), because <code>listen</code> keeps returning everything above the committed offset until it is acked. With <code>autoAck</code>, the batch's highest offset is acked straight away.</li>
+</ol>
+<p>When a partition is gained, its <code>delivered</code> entry is forgotten, so any uncommitted messages are shown again. That is at-least-once, as with any consumer.</p>
+
+<h3>Stopping</h3>
+<p><code>POST /user/{t}/live/{instanceId}/stop</code>, a browser disconnect, or a failed send all call <code>close</code>. It cancels the tick and, if the stream held partitions, runs <code>leave</code> on the scheduler, never on a request thread, because <code>leave</code> can wait up to 30 s while the group rebalances.</p>
+<div class="warn"><p><code>leave</code> resets the <em>whole</em> group. Every other member loses its sessions and must refresh or rejoin, so closing one Live tab briefly pauses every consumer in that group. If a live consumer seems to "disconnect after a while", check whether another member left. The <a href="consuming.html#walkthrough">rebalance walkthrough</a> shows it happening.</p></div>
+
+<div class="pager">
+  <a href="consuming.html"><small>Previous</small>← Consuming over gRPC</a>
+  <a class="next" href="operations.html"><small>Next</small>Operations →</a>
+</div>
+</main>
+<nav class="toc" aria-label="On this page" hidden></nav>
+</div>
+</body>
+</html>

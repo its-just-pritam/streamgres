@@ -1,12 +1,20 @@
 import { createContext, ReactNode, useCallback, useContext, useEffect, useMemo, useState } from 'react'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { api, ApiError, Me, UNAUTHORIZED_EVENT } from './api'
 
 type Theme = 'light' | 'dark'
 type ToastKind = 'good' | 'critical' | 'info'
 interface Toast { id: number; kind: ToastKind; title: string; detail?: string }
 
+type Session = { status: 'loading' } | { status: 'anonymous' } | { status: 'signed-in'; me: Me }
+
 interface AppState {
+  /** The signed-in tenant id ('' while signed out). Every /user/{tenantId} call uses it. */
   user: string
-  setUser: (u: string) => void
+  session: Session
+  /** Re-reads the session after logging in or registering. */
+  refreshSession: () => Promise<unknown>
+  logout: () => Promise<void>
   theme: Theme
   toggleTheme: () => void
   refreshMs: number | false
@@ -26,7 +34,24 @@ function stored<T>(key: string, fallback: T): T {
 }
 
 export function AppProvider({ children }: { children: ReactNode }) {
-  const [user, setUserState] = useState<string>(() => stored('sg.user', 'ADMIN'))
+  const queryClient = useQueryClient()
+  const me = useQuery({
+    queryKey: ['me'],
+    queryFn: async () => {
+      try {
+        return await api.me()
+      } catch (e) {
+        if (e instanceof ApiError && e.status === 401) return null
+        throw e
+      }
+    },
+    retry: false,
+    staleTime: Infinity,
+  })
+  const session: Session = me.isLoading
+    ? { status: 'loading' }
+    : me.data ? { status: 'signed-in', me: me.data } : { status: 'anonymous' }
+  const user = me.data?.tenantId ?? ''
   const [theme, setTheme] = useState<Theme>(() =>
     stored<Theme>('sg.theme', window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'),
   )
@@ -38,10 +63,30 @@ export function AppProvider({ children }: { children: ReactNode }) {
     localStorage.setItem('sg.theme', JSON.stringify(theme))
   }, [theme])
 
-  const setUser = useCallback((u: string) => {
-    setUserState(u)
-    localStorage.setItem('sg.user', JSON.stringify(u))
-  }, [])
+  // Any 401 from the broker means the session is gone: drop cached data and show the login page
+  useEffect(() => {
+    const onUnauthorized = () => {
+      if (queryClient.getQueryData(['me'])) {
+        queryClient.removeQueries({ predicate: (q) => q.queryKey[0] !== 'me' })
+        queryClient.setQueryData(['me'], null)
+      }
+    }
+    window.addEventListener(UNAUTHORIZED_EVENT, onUnauthorized)
+    return () => window.removeEventListener(UNAUTHORIZED_EVENT, onUnauthorized)
+  }, [queryClient])
+
+  const refreshSession = useCallback(() => queryClient.invalidateQueries({ queryKey: ['me'] }), [queryClient])
+  const logout = useCallback(async () => {
+    try {
+      await api.logout()
+    } finally {
+      // Keep the ['me'] query itself: App observes it, and clear() would orphan that observer so the
+      // sign-out would only show after a reload. Drop everything else, then mark the session gone.
+      queryClient.cancelQueries()
+      queryClient.removeQueries({ predicate: (q) => q.queryKey[0] !== 'me' })
+      queryClient.setQueryData(['me'], null)
+    }
+  }, [queryClient])
   const setRefreshMs = useCallback((ms: number | false) => {
     setRefreshState(ms)
     localStorage.setItem('sg.refresh', JSON.stringify(ms))
@@ -53,8 +98,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, [])
 
   const value = useMemo(
-    () => ({ user, setUser, theme, toggleTheme: () => setTheme((t) => (t === 'dark' ? 'light' : 'dark')), refreshMs, setRefreshMs, toast }),
-    [user, setUser, theme, refreshMs, setRefreshMs, toast],
+    () => ({
+      user, session, refreshSession, logout,
+      theme, toggleTheme: () => setTheme((t) => (t === 'dark' ? 'light' : 'dark')), refreshMs, setRefreshMs, toast,
+    }),
+    [user, me.data, me.isLoading, refreshSession, logout, theme, refreshMs, setRefreshMs, toast],
   )
 
   return (

@@ -19,8 +19,9 @@ import java.util.UUID;
  * Metadata of a live topic, one row per topic in {@code topic_metadata}.
  *
  * The messages themselves live in one TimescaleDB hypertable per partition, named
- * {@code <topicName>_partition_<n>}. Topic names are unique per user, but the table names do not
- * include the user.
+ * {@code <topicName>_partition_<n>} in the owning user's schema
+ * ({@link com.streamlite.broker.partition.PartitionTables}). Topic names are unique per user, and
+ * different users may use the same name.
  */
 @Entity
 @Table(name = "topic_metadata")
@@ -45,7 +46,7 @@ public class TopicMetadata {
     @Column(columnDefinition = "text")
     private String environment;
 
-    /** Owning {@link com.streamlite.broker.user.model.TopicUser}'s id. */
+    /** Owning {@link com.streamlite.broker.user.model.User}'s id. */
     @Column(columnDefinition = "userId")
     private UUID userId;
 

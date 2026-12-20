@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>API reference · Streamgres documentation</title>
+<link rel="icon" href="assets/logo.png">
+<link rel="stylesheet" href="assets/style.css">
+<script src="assets/theme.js"></script>
+<script src="assets/toc.js" defer></script>
+</head>
+<body>
+<header class="topbar"><div class="topbar-inner"><a class="topbar-brand" href="/"><img src="assets/logo.png" width="28" height="28" alt="">Streamgres</a><nav class="topbar-links" aria-label="Site"><a href="/#features">Features</a><a href="index.html" aria-current="page">Docs</a></nav><button class="topbar-theme" type="button" aria-label="Switch theme"></button></div></header>
+<div class="layout">
+<!--NAV:reference--><aside class="sidebar"><a class="guide-title" href="index.html">Documentation</a><nav><ol><li><a href="index.html">Overview</a></li><li><a href="storage.html">Topics and storage</a></li><li><a href="producing.html">Producing</a></li><li><a href="consuming.html">Consuming over gRPC</a></li><li><a href="platform.html">Console and live consumer</a></li><li><a href="operations.html">Operations</a></li><li><a href="known-issues.html">Known issues</a></li><li><a href="roadmap.html">Roadmap: distributed</a></li><li><a href="reference.html" class="current">API reference</a><ol><li><a href="#rest">REST (port 8080)</a></li><li><a href="#grpc">gRPC (port 9090)</a></li></ol></li></ol></nav></aside><!--/NAV-->
+<main>
+
+<h1>API reference</h1>
+<p class="lede">Every REST endpoint and gRPC method on one page. For request and response schemas, use Swagger UI at <code>/swagger-ui.html</code> or <code>broker/openapi.yaml</code>; for gRPC, <code>broker/src/main/proto/streamgres.proto</code>.</p>
+<p><code>{t}</code> is the tenant id. Ingestion, Topics and Consumer groups return errors as plain text; the console endpoints return <code>{"error": "..."}</code>.</p>
+
+<h2 id="rest">REST (port 8080)</h2>
+
+<h3 id="rest-ingestion">Ingestion</h3>
+<div class="table-scroll"><table>
+  <tr><th>Method</th><th>Path</th><th>Purpose</th></tr>
+  <tr><td>POST</td><td><code>/user/{t}/ingest/{topic}</code></td><td>Produce a batch: a JSON array of <code>{messageKey, message, headers, timestamp}</code>. 202 once written. <a href="producing.html">More</a></td></tr>
+  <tr><td>GET</td><td><code>/user/{t}/test</code></td><td>Check producer credentials: client secret or signed request. <a href="operations.html#auth">More</a></td></tr>
+</table></div>
+
+<h3 id="rest-topics">Topics</h3>
+<div class="table-scroll"><table>
+  <tr><th>Method</th><th>Path</th><th>Purpose</th></tr>
+  <tr><td>POST</td><td><code>/user/{t}/topic/{topic}</code></td><td>Create a topic and its partition tables. <a href="storage.html#lifecycle">More</a></td></tr>
+  <tr><td>GET</td><td><code>/user/{t}/topic/{topic}</code></td><td>Topic metadata</td></tr>
+  <tr><td>GET</td><td><code>/user/{t}/topic/list</code></td><td>All topics of the tenant</td></tr>
+  <tr><td>DELETE</td><td><code>/user/{t}/topic/{topic}?hard=false</code></td><td>Delete a topic; the effect depends on its cleanup policy</td></tr>
+</table></div>
+
+<h3 id="rest-groups">Consumer groups</h3>
+<div class="table-scroll"><table>
+  <tr><th>Method</th><th>Path</th><th>Purpose</th></tr>
+  <tr><td>POST</td><td><code>/user/{t}/topic/{topic}/consumer/{g}</code></td><td>Create a group: one offset row per partition, all at 0</td></tr>
+  <tr><td>GET</td><td><code>/user/{t}/topic/{topic}/consumer/{g}</code></td><td>The group's committed offset per partition</td></tr>
+  <tr><td>GET</td><td><code>/user/{t}/topic/{topic}/consumer/list</code></td><td>All groups of the topic</td></tr>
+  <tr><td>DELETE</td><td><code>/user/{t}/topic/{topic}/consumer/{g}</code></td><td>Delete a group</td></tr>
+</table></div>
+
+<h3 id="rest-platform">Console read API</h3>
+<div class="table-scroll"><table>
+  <tr><th>Method</th><th>Path</th><th>Purpose</th></tr>
+  <tr><td>GET</td><td><code>/tenants</code></td><td>Tenant ids</td></tr>
+  <tr><td>GET</td><td><code>/user/{t}/overview</code></td><td>All topics with stats, lag and members</td></tr>
+  <tr><td>GET</td><td><code>/user/{t}/sessions</code></td><td>Sessions the broker holds</td></tr>
+  <tr><td>GET</td><td><code>/user/{t}/topic/{topic}/stats</code></td><td>One topic's stats, per partition</td></tr>
+  <tr><td>GET</td><td class="wrap"><code>/user/{t}/topic/{topic}/partition-for?key=</code></td><td>The partition a key maps to</td></tr>
+  <tr><td>GET</td><td class="wrap"><code>/user/{t}/topic/{topic}/messages?partition=&amp;from=&amp;limit=</code></td><td>Browse messages (limit 1–500)</td></tr>
+  <tr><td>GET</td><td><code>/user/{t}/topic/{topic}/groups</code></td><td>Groups with state and lag</td></tr>
+  <tr><td>GET</td><td class="wrap"><code>/user/{t}/topic/{topic}/consumer/{g}/lag</code></td><td>One group's per-partition lag</td></tr>
+  <tr><td>POST</td><td class="wrap"><code>/user/{t}/topic/{topic}/consumer/{g}/offsets</code></td><td>Reset offsets: <code>{"position", "offset", "partition"}</code>; 409 while members are live. <a href="platform.html#reset">More</a></td></tr>
+</table></div>
+
+<h3 id="rest-live">Live consumer</h3>
+<div class="table-scroll"><table>
+  <tr><th>Method</th><th>Path</th><th>Purpose</th></tr>
+  <tr><td>GET</td><td class="wrap"><code>/user/{t}/topic/{topic}/consumer/{g}/live</code></td><td>Open an SSE stream. Query: <code>instanceId</code>, <code>autoAck</code>, <code>pollMs</code>, <code>timeoutSeconds</code>. <a href="platform.html#live">More</a></td></tr>
+  <tr><td>POST</td><td><code>/user/{t}/live/ack</code></td><td>Ack for a stream without auto-ack: <code>{"session", "partition", "offset"}</code></td></tr>
+  <tr><td>POST</td><td><code>/user/{t}/live/{instanceId}/stop</code></td><td>Stop a stream and leave the group</td></tr>
+</table></div>
+
+<h3 id="rest-ops">Operations</h3>
+<div class="table-scroll"><table>
+  <tr><th>Path</th><th>Purpose</th></tr>
+  <tr><td><code>/actuator/health</code>, <code>/actuator/info</code>, <code>/actuator/metrics</code>, <code>/actuator/prometheus</code></td><td>Health and metrics</td></tr>
+  <tr><td><code>/swagger-ui.html</code>, <code>/v3/api-docs</code>, <code>/v3/api-docs.yaml</code></td><td>OpenAPI</td></tr>
+</table></div>
+
+<h3 id="status">Status codes you will see</h3>
+<div class="table-scroll"><table>
+  <tr><th>Code</th><th>Meaning</th><th>Example body</th></tr>
+  <tr><td>200</td><td>Done (create topic or group, reads)</td><td><code>Topic orders created successfully!</code></td></tr>
+  <tr><td>202</td><td>Batch stored</td><td>empty</td></tr>
+  <tr><td>400</td><td>Invalid input</td><td><code>Invalid topic name: bad-name</code>, <code>Topic orders already exists!</code></td></tr>
+  <tr><td>401</td><td>Missing or invalid signature (<code>/test</code> only)</td><td></td></tr>
+  <tr><td>404</td><td>Unknown tenant, topic or group</td><td><code>Topic nope does not exist!</code></td></tr>
+  <tr><td>409</td><td>Offset reset while the group has live members</td><td><code>{"error":"Consumer group billing has live members. …"}</code></td></tr>
+  <tr><td>500</td><td>Write failed, or a blank message</td><td>the error text</td></tr>
+</table></div>
+
+<h2 id="grpc">gRPC (port 9090)</h2>
+<p>Service <code>ConsumerStreamingService</code> (the proto has no package, so the full name is just that). Java stubs are generated into <code>com.streamlite.broker.grpc</code>. Every call sends the tenant's client secret as <code>x-client-secret</code> metadata (<a href="consuming.html#auth">rules</a>).</p>
+<div class="table-scroll"><table>
+  <tr><th>RPC</th><th>Request → response</th><th>Purpose</th></tr>
+  <tr><td><code>join</code></td><td><code>RpcConsumerMetadata</code> → stream of <code>PartitionAssignmentMetadata</code></td><td>Join; rebalances the group and returns your assignments</td></tr>
+  <tr><td><code>refresh</code></td><td><code>RpcConsumerMetadata</code> → stream of <code>PartitionAssignmentMetadata</code></td><td>Your current assignments, without rebalancing</td></tr>
+  <tr><td><code>listen</code></td><td>stream of <code>Heartbeat</code> → stream of <code>StreamgresMessage</code></td><td>Per heartbeat, refreshes the session and returns up to the batch size set on <code>join</code> (10 by default) messages above the committed offset. An unknown or expired session ends the stream with <code>NOT_FOUND</code></td></tr>
+  <tr><td><code>ack</code></td><td>stream of <code>Acknowledgement</code> → stream of <code>HealthStatus</code></td><td>Commit an offset; the broker completes after the first ack</td></tr>
+  <tr><td><code>pulse</code></td><td><code>Heartbeat</code> → <code>HealthStatus</code></td><td>Keep a session alive; <code>connected = false</code> means refresh or rejoin</td></tr>
+  <tr><td><code>leave</code></td><td><code>RpcConsumerMetadata</code> → <code>HealthStatus</code></td><td>Leave; resets the whole group</td></tr>
+</table></div>
+
+<h3 id="messages">Messages</h3>
+<pre data-title="streamgres.proto (abridged)"><code><span class="k">message</span> RpcConsumerMetadata {
+  <span class="k">string</span> user = <span class="n">1</span>;             <span class="c">// tenant id</span>
+  <span class="k">string</span> topic = <span class="n">2</span>;
+  <span class="k">string</span> consumer_group = <span class="n">3</span>;
+  <span class="k">string</span> instance_id = <span class="n">4</span>;      <span class="c">// your process; keep it stable</span>
+  <span class="k">int64</span>  timeout = <span class="n">5</span>;          <span class="c">// seconds; at least 300 is used</span>
+  <span class="k">int32</span>  batch_size = <span class="n">6</span>;       <span class="c">// messages per listen heartbeat: 1–100, 0 means 10; join only</span>
+}
+<span class="k">message</span> PartitionAssignmentMetadata {
+  <span class="k">string</span> topic = <span class="n">1</span>;
+  <span class="k">string</span> consumer_group = <span class="n">2</span>;
+  <span class="k">string</span> consumer_id = <span class="n">3</span>;      <span class="c">// "&lt;group&gt;-&lt;partition&gt;", not your instance id</span>
+  <span class="k">int32</span>  partition = <span class="n">4</span>;
+  <span class="k">string</span> session = <span class="n">5</span>;          <span class="c">// use this in every later call</span>
+  <span class="k">string</span> consumer_status = <span class="n">6</span>;  <span class="c">// "ACTIVE", or "REBALANCING" (retry later)</span>
+}
+<span class="k">message</span> Heartbeat       { <span class="k">string</span> session = <span class="n">1</span>; }
+<span class="k">message</span> Acknowledgement { <span class="k">string</span> session = <span class="n">1</span>; <span class="k">int32</span> partition = <span class="n">2</span>; <span class="k">int64</span> offset = <span class="n">3</span>; }
+<span class="k">message</span> HealthStatus    { <span class="k">bool</span> connected = <span class="n">1</span>; }
+<span class="k">message</span> StreamgresMessage {
+  <span class="k">string</span> key = <span class="n">1</span>;
+  <span class="k">bytes</span>  message = <span class="n">2</span>;           <span class="c">// the value, as produced</span>
+  <span class="k">int32</span>  partition = <span class="n">3</span>;
+  <span class="k">int64</span>  offset = <span class="n">4</span>;
+  google.protobuf.Timestamp timestamp = <span class="n">5</span>;
+}
+<span class="k">message</span> StreamingError  { <span class="k">int32</span> code = <span class="n">1</span>; <span class="k">string</span> message = <span class="n">2</span>; <span class="k">string</span> details = <span class="n">3</span>; }  <span class="c">// declared, never returned</span></code></pre>
+<p>A session is per partition: a member holding three partitions gets three sessions, and heartbeats, listens and acks on each separately. Errors: an unknown tenant, topic or group fails <code>join</code> and <code>refresh</code> with <code>NOT_FOUND</code>.</p>
+
+<div class="pager">
+  <a href="roadmap.html"><small>Previous</small>← Roadmap: distributed</a>
+  <a class="next" href="index.html"><small>Back to</small>Overview →</a>
+</div>
+</main>
+<nav class="toc" aria-label="On this page" hidden></nav>
+</div>
+</body>
+</html>

@@ -4,10 +4,11 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api, BrowsedMessage } from '../lib/api'
 import { useApp } from '../lib/app'
 import { ago, bytes, compact, dateTime, prettyJson } from '../lib/format'
-import { Card, Code, ConfirmDelete, Empty, ErrorNotice, Skeleton, StatTile, Tabs } from '../components/ui'
+import { Card, Code, ConfirmDelete, Empty, ErrorNotice, LagBadge, Progress, Segments, Skeleton, StatTile, Tabs } from '../components/ui'
 import { ColumnChart } from '../components/charts'
 import { GroupTable } from '../components/GroupPanel'
 import ProducerPanel from '../components/ProducerPanel'
+import { Select } from '../components/Select'
 import { IconChevron, IconPlus, IconProduce, IconRefresh, IconTrash } from '../components/icons'
 
 type Tab = 'partitions' | 'messages' | 'consumers' | 'produce' | 'config'
@@ -65,11 +66,30 @@ export default function TopicDetailPage() {
       </div>
 
       <div className="tiles">
-        <StatTile label="Messages" value={s ? compact(s.topic.messages) : '–'} note={s ? `last ${ago(s.topic.latestTimestamp)}` : undefined} />
-        <StatTile label="Partitions" value={s?.topic.partitions ?? '–'} />
-        <StatTile label="Size on disk" value={s ? bytes(s.totalSizeBytes) : '–'} />
-        <StatTile label="Retention" value={s ? `${s.topic.retentionHours}h` : '–'} note={s?.topic.cleanupPolicy ? `cleanup: ${s.topic.cleanupPolicy}` : undefined} />
-        <StatTile label="Consumer lag" value={s ? compact(s.topic.totalLag) : '–'} note={s ? `${s.topic.consumerGroups} groups, ${s.topic.liveMembers} live members` : undefined} />
+        <StatTile label="Messages" info="Messages currently retained across all partitions of this topic" value={s ? compact(s.topic.messages) : '–'}
+          note={s ? `Last message ${ago(s.topic.latestTimestamp)}` : undefined}
+          visual={s ? <Segments items={s.partitions.map((p) => ({ label: `P${p.partition}`, value: p.messages }))} /> : undefined} />
+        <StatTile label="Partitions" value={s?.topic.partitions ?? '–'} info="Ordered slices of the topic; each is stored as its own table"
+          visual={s ? (() => {
+            const up = s.partitions.filter((p) => p.available).length
+            return <Progress value={s.partitions.length ? up / s.partitions.length : 0} tone={up === s.partitions.length ? 'accent' : 'warning'}
+              caption={`${up} of ${s.partitions.length} available`} />
+          })() : undefined} />
+        <StatTile label="Size on disk" value={s ? bytes(s.totalSizeBytes) : '–'} info="Storage used by all partition tables, including indexes"
+          visual={s ? <Segments items={s.partitions.map((p) => ({ label: `P${p.partition}`, value: p.sizeBytes ?? 0 }))} format={bytes}
+            caption={(() => {
+              const big = [...s.partitions].sort((a, b) => (b.sizeBytes ?? 0) - (a.sizeBytes ?? 0))[0]
+              return big ? `Largest: P${big.partition} · ${bytes(big.sizeBytes)}` : undefined
+            })()} /> : undefined} />
+        <StatTile label="Retention" info="How long messages are kept before the cleanup policy applies" value={s ? `${s.topic.retentionHours}h` : '–'} note={s?.topic.cleanupPolicy ? `Cleanup: ${s.topic.cleanupPolicy}` : undefined} />
+        <StatTile label="Consumer lag" info="Messages not yet acknowledged, summed across this topic's consumer groups" value={s ? compact(s.topic.totalLag) : '–'}
+          badge={s && s.topic.consumerGroups > 0 ? <LagBadge lag={s.topic.totalLag} /> : undefined}
+          visual={s ? (() => {
+            const owed = s.topic.messages * s.topic.consumerGroups
+            return <Progress value={owed ? 1 - s.topic.totalLag / owed : 0} tone={s.topic.totalLag ? 'warning' : 'good'}
+              caption={owed ? `${(owed - s.topic.totalLag).toLocaleString()} of ${owed.toLocaleString()} acknowledged` : 'No consumer groups yet'} />
+          })() : undefined}
+          note={s ? `${s.topic.consumerGroups} groups, ${s.topic.liveMembers} live members` : undefined} />
       </div>
 
       <Tabs<Tab>
@@ -86,13 +106,13 @@ export default function TopicDetailPage() {
 
       {tab === 'partitions' && (stats.isLoading ? <Skeleton /> : s && (
         <div className="stack">
-          <Card title="Messages per partition" subtitle="Uneven bars mean keys are not spread evenly">
+          <Card title="Messages per partition" info="Uneven bars mean keys are not spread evenly">
             <ColumnChart
               data={s.partitions.map((p) => ({ label: String(p.partition), value: p.messages }))}
               tooltip={(d) => <><b>Partition {d.label}</b><div>{d.value.toLocaleString()} messages</div></>}
             />
           </Card>
-          <Card pad={false} title="Partitions">
+          <Card pad={false} title="Partitions" info="Offsets, size and latest activity per partition. Browse opens its messages.">
             <div className="table-wrap">
               <table>
                 <thead>
@@ -175,21 +195,23 @@ function MessagesTab({ topic, partitions, initialPartition }: { topic: string; p
     <Card
       pad={false}
       title="Messages"
-      subtitle="Reading here never moves a consumer group's offset"
+      info="Reading here never moves a consumer group's offset"
       actions={
         <div className="row wrap">
-          <select style={{ width: 150 }} value={partition} onChange={(e) => { setPartition(e.target.value); if (e.target.value === 'all') setMode('newest') }}>
-            <option value="all">All partitions</option>
-            {Array.from({ length: partitions }, (_, i) => <option key={i} value={i}>Partition {i}</option>)}
-          </select>
-          <select style={{ width: 150 }} value={mode} onChange={(e) => setMode(e.target.value as 'newest' | 'from')} disabled={partition === 'all'}>
-            <option value="newest">Newest first</option>
-            <option value="from">From offset…</option>
-          </select>
+          <Select ariaLabel="Partition" width={160} size="sm" value={String(partition)}
+            onChange={(v) => { setPartition(v); if (v === 'all') setMode('newest') }}
+            options={[
+              { value: 'all', label: 'All partitions' },
+              ...Array.from({ length: partitions }, (_, i) => ({ value: String(i), label: `Partition ${i}` })),
+            ]} />
+          <Select ariaLabel="Order" width={150} size="sm" value={mode} onChange={setMode} disabled={partition === 'all'}
+            options={[
+              { value: 'newest', label: 'Newest first' },
+              { value: 'from', label: 'From offset…' },
+            ]} />
           {mode === 'from' && <input style={{ width: 100 }} type="number" min={0} value={from} onChange={(e) => setFrom(Number(e.target.value))} aria-label="From offset" />}
-          <select style={{ width: 90 }} value={limit} onChange={(e) => setLimit(Number(e.target.value))} aria-label="Limit">
-            {[20, 50, 100, 250, 500].map((n) => <option key={n} value={n}>{n}</option>)}
-          </select>
+          <Select ariaLabel="Messages per page" width={110} size="sm" value={limit} onChange={setLimit}
+            options={[20, 50, 100, 250, 500].map((n) => ({ value: n, label: `${n} rows` }))} />
           <label className="check small"><input type="checkbox" checked={live} onChange={(e) => setLive(e.target.checked)} /> Tail</label>
           <button className="btn icon" onClick={() => q.refetch()} aria-label="Refresh"><IconRefresh /></button>
         </div>
@@ -275,7 +297,7 @@ function ConsumersTab({ topic }: { topic: string }) {
     <Card
       pad={false}
       title="Consumer groups"
-      subtitle="Each group tracks its own committed offset per partition"
+      info="Each group tracks its own committed offset per partition"
       actions={
         <form className="row" onSubmit={(e) => { e.preventDefault(); if (name.trim()) create.mutate() }}>
           <input style={{ width: 200 }} placeholder="New group name" value={name} onChange={(e) => setName(e.target.value)} />
@@ -300,7 +322,7 @@ function ConfigTab({ topic }: { topic: string }) {
   if (!m) return <Card><Skeleton /></Card>
   return (
     <div className="grid-2">
-      <Card title="Settings">
+      <Card title="Settings" info="The topic's configuration as stored by the broker">
         <dl className="kv">
           <dt>Name</dt><dd>{m.topicName}</dd>
           <dt>Type</dt><dd>{m.type}</dd>
@@ -315,7 +337,7 @@ function ConfigTab({ topic }: { topic: string }) {
           <dt>ID</dt><dd className="mono small">{m.id}</dd>
         </dl>
       </Card>
-      <Card title="Raw metadata" subtitle="As returned by GET /user/{user}/topic/{topic}">
+      <Card title="Raw metadata" info="As returned by GET /user/{user}/topic/{topic}">
         <Code>{JSON.stringify(m, null, 2)}</Code>
       </Card>
     </div>

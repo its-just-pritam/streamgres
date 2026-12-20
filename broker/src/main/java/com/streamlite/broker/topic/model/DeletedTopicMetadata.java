@@ -19,7 +19,7 @@ import java.util.UUID;
  * A soft-deleted {@code compact} topic, kept in {@code deleted_topic_metadata}.
  *
  * Its partition tables and data are kept, but it no longer appears as a topic. While a row exists the
- * name cannot be reused for a new topic, by any user, until the topic is hard-deleted. Fields mirror
+ * same user cannot reuse the name for a new topic until the topic is hard-deleted; other users can. Fields mirror
  * {@link TopicMetadata}.
  */
 @Entity

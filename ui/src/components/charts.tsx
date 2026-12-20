@@ -131,3 +131,111 @@ export function LineChart({ points, height = 120, format, label }: {
     </div>
   )
 }
+
+/** Tiny line for a tile or a table row: no axes, scaled to its own maximum. */
+export function Sparkline({ points, color = 'var(--series-1)', height = 28 }: {
+  points: number[]
+  color?: string
+  height?: number
+}) {
+  const [ref, width] = useWidth<HTMLDivElement>()
+  if (points.length < 2) return <div ref={ref} style={{ height }} />
+  const max = Math.max(...points) || 1
+  const step = width / (points.length - 1)
+  const d = points.map((v, i) => `${i ? 'L' : 'M'}${(i * step).toFixed(1)},${(height - 2 - (v / max) * (height - 4)).toFixed(1)}`).join(' ')
+  return (
+    <div ref={ref} style={{ height }}>
+      <svg width={width} height={height} aria-hidden="true" style={{ display: 'block' }}>
+        <path d={d} fill="none" stroke={color} strokeWidth={1.6} strokeLinejoin="round" strokeLinecap="round" />
+      </svg>
+    </div>
+  )
+}
+
+export interface Series {
+  label: string
+  color: string
+  /** [epoch seconds, value] */
+  points: [number, number][]
+  dashed?: boolean
+  /** Fill under the line; best for one or two series */
+  area?: boolean
+}
+
+/** Several lines on one time axis, with a legend and a crosshair tooltip listing every series. */
+export function MultiLineChart({ series, height = 180, format, label, from, to }: {
+  series: Series[]
+  height?: number
+  format: (v: number) => string
+  label: string
+  /** Time axis bounds in epoch seconds; default the data's own */
+  from?: number
+  to?: number
+}) {
+  const [ref, width] = useWidth<HTMLDivElement>()
+  const [hover, setHover] = useState<number | null>(null)
+  const padL = 44, padB = 22, padT = 10, padR = 8
+  const innerW = Math.max(10, width - padL - padR)
+  const innerH = height - padB - padT
+  const all = series.flatMap((s) => s.points)
+  const t0 = from ?? Math.min(...all.map((p) => p[0]))
+  const t1 = to ?? Math.max(...all.map((p) => p[0]))
+  const span = Math.max(1, t1 - t0)
+  const max = niceMax(Math.max(...all.map((p) => p[1]), 0))
+  const x = (t: number) => padL + ((t - t0) / span) * innerW
+  const y = (v: number) => padT + innerH - (v / max) * innerH
+  const clock = (t: number) => new Date(t * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+
+  // Nearest point of a series to time t
+  const at = (s: Series, t: number) => {
+    let best: [number, number] | undefined
+    for (const p of s.points) if (!best || Math.abs(p[0] - t) < Math.abs(best[0] - t)) best = p
+    return best
+  }
+  const onMove = (e: React.MouseEvent<SVGRectElement>) => {
+    const rect = (e.target as SVGRectElement).getBoundingClientRect()
+    setHover(t0 + Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width)) * span)
+  }
+
+  return (
+    <div className="chart" ref={ref}>
+      <div className="chart-legend">
+        {series.map((s) => (
+          <span key={s.label}><i style={{ borderTopColor: s.color, borderTopStyle: s.dashed ? 'dashed' : 'solid' }} />{s.label}</span>
+        ))}
+      </div>
+      <svg width={width} height={height} role="img" aria-label={label}>
+        {[0, 0.5, 1].map((f) => (
+          <g key={f}>
+            <line className={f === 0 ? 'baseline' : 'grid-line'} x1={padL} x2={width - padR} y1={y(f * max)} y2={y(f * max)} />
+            <text className="tick" x={padL - 8} y={y(f * max) + 4} textAnchor="end">{compact(f * max)}</text>
+          </g>
+        ))}
+        <text className="tick" x={padL} y={height - 4}>{clock(t0)}</text>
+        <text className="tick" x={width - padR} y={height - 4} textAnchor="end">{clock(t1)}</text>
+        {series.map((s) => {
+          if (s.points.length < 2) return null
+          const d = s.points.map((p, i) => `${i ? 'L' : 'M'}${x(p[0]).toFixed(1)},${y(p[1]).toFixed(1)}`).join(' ')
+          const first = s.points[0][0], last = s.points[s.points.length - 1][0]
+          return (
+            <g key={s.label}>
+              {s.area && <path d={`${d} L${x(last)},${padT + innerH} L${x(first)},${padT + innerH} Z`} fill={s.color} opacity={0.1} />}
+              <path d={d} fill="none" stroke={s.color} strokeWidth={1.8} strokeDasharray={s.dashed ? '4 3' : undefined} strokeLinejoin="round" />
+            </g>
+          )
+        })}
+        {hover !== null && <line className="crosshair" x1={x(hover)} x2={x(hover)} y1={padT} y2={padT + innerH} />}
+        <rect className="hit" x={padL} y={padT} width={innerW} height={innerH} onMouseMove={onMove} onMouseLeave={() => setHover(null)} />
+      </svg>
+      {hover !== null && (
+        <div className="tooltip" style={{ left: x(hover), top: padT + 24 }}>
+          {series.map((s) => {
+            const p = at(s, hover)
+            return <div key={s.label}><span style={{ color: s.color }}>●</span> {s.label} <b>{p ? format(p[1]) : '–'}</b></div>
+          })}
+          <div className="muted">{new Date(hover * 1000).toLocaleTimeString()}</div>
+        </div>
+      )}
+    </div>
+  )
+}

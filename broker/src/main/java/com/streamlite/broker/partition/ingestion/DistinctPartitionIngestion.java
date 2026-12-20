@@ -14,8 +14,8 @@ import java.util.List;
  */
 public class DistinctPartitionIngestion extends ClassicPartitionIngestion {
 
-    public DistinctPartitionIngestion(String topicName, Integer partition, List<PartitionMessageDto> partitionMessageDtoList) {
-        super(topicName,partition,partitionMessageDtoList);
+    public DistinctPartitionIngestion(String tablePrefix, Integer partition, List<PartitionMessageDto> partitionMessageDtoList) {
+        super(tablePrefix,partition,partitionMessageDtoList);
     }
 
 }

@@ -1,7 +1,13 @@
 package com.streamlite.broker.platform;
 
+import com.streamlite.broker.auth.GrpcAuth;
 import com.streamlite.broker.consumer.service.ConsumerStreamingServiceImpl;
 import com.streamlite.broker.grpc.*;
+import com.streamlite.broker.consumer.exception.ConsumerConflictException;
+import com.streamlite.broker.consumer.exception.ConsumerNotFoundException;
+import com.streamlite.broker.topic.exception.TopicNotFoundException;
+import com.streamlite.broker.user.exception.UserNotFoundException;
+import io.grpc.StatusRuntimeException;
 import jakarta.annotation.PreDestroy;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -18,7 +24,7 @@ import static com.streamlite.broker.consumer.ConsumerConnections.activeSessions;
  * Lets a browser join a consumer group over Server-Sent Events.
  *
  * Each stream is a consumer instance that drives the broker's own gRPC service in-process
- * (join, refresh, pulse, listen, ack, leave), so it takes part in rebalancing exactly like
+ * (join, refresh, listen, ack, leave), so it takes part in rebalancing exactly like
  * a gRPC client would.
  *
  * Streams are polled on a small shared scheduler and tracked by instance id, on this broker
@@ -86,18 +92,19 @@ public class LiveConsumerService {
 
     /**
      * Commits {@code offset} for the partition held by {@code session}, through the broker's
-     * gRPC ack. The broker never moves the offset backwards.
+     * gRPC ack, as {@code user}. The broker never moves the offset backwards.
      *
-     * @return {@code false} if the session no longer exists or does not hold that partition
-     *         (a rebalance happened); the live stream picks up its new assignment on its next poll
+     * @return {@code false} if the session no longer exists, belongs to another tenant, or does not
+     *         hold that partition (a rebalance happened); the live stream picks up its new
+     *         assignment on its next poll
      */
-    public boolean ack(String session, int partition, long offset) {
+    public boolean ack(String user, String session, int partition, long offset) {
         Collector<HealthStatus> out = new Collector<>();
-        streaming.ack(out).onNext(Acknowledgement.newBuilder()
+        GrpcAuth.runAs(user, () -> streaming.ack(out).onNext(Acknowledgement.newBuilder()
                 .setSession(session)
                 .setPartition(partition)
                 .setOffset(offset)
-                .build());
+                .build()));
         return !out.items.isEmpty() && out.items.get(0).getConnected();
     }
 
@@ -164,6 +171,11 @@ public class LiveConsumerService {
          */
         synchronized void tick() {
             if (closed) return;
+            // In-process calls skip the gRPC interceptor: act as the stream's (signed-in) tenant
+            GrpcAuth.runAs(meta.getUser(), this::tickAsTenant);
+        }
+
+        private void tickAsTenant() {
             try {
                 ensureAssignment();
                 boolean sent = poll();
@@ -172,8 +184,8 @@ public class LiveConsumerService {
                 // Browser went away
                 close(true);
             } catch (Exception e) {
-                log.warn("Live consumer {} failed: {}", meta.getInstanceId(), e.getMessage());
-                send("error", Map.of("message", Optional.ofNullable(e.getMessage()).orElse(e.getClass().getSimpleName())));
+                log.warn("Live consumer {} failed", meta.getInstanceId(), e);
+                send("error", Map.of("message", clientMessage(e)));
                 close(true);
                 emitter.complete();
             }
@@ -241,7 +253,8 @@ public class LiveConsumerService {
         }
 
         /**
-         * For each held session: heartbeat, fetch the next batch via {@code listen}, and send
+         * For each held session: fetch the next batch via {@code listen}, whose heartbeat also keeps the
+         * session alive (so no separate {@code pulse} is needed), and send
          * messages above the highest offset already delivered on that partition. With auto-ack
          * the highest sent offset is committed immediately.
          *
@@ -252,8 +265,6 @@ public class LiveConsumerService {
             for (Map.Entry<String, Integer> entry : new ArrayList<>(assignment.entrySet())) {
                 String session = entry.getKey();
                 int partition = entry.getValue();
-
-                streaming.pulse(Heartbeat.newBuilder().setSession(session).build(), new Collector<>());
 
                 Collector<StreamgresMessage> out = new Collector<>();
                 streaming.listen(out).onNext(Heartbeat.newBuilder().setSession(session).build());
@@ -277,7 +288,7 @@ public class LiveConsumerService {
 
                 if (highest > last) {
                     delivered.put(partition, highest);
-                    if (autoAck) ack(session, partition, highest);
+                    if (autoAck) ack(meta.getUser(), session, partition, highest);
                 }
             }
             return sent;
@@ -316,7 +327,7 @@ public class LiveConsumerService {
                 // leave() may wait while the group rebalances, so never run it on a request thread
                 scheduler.execute(() -> {
                     try {
-                        streaming.leave(meta, new Collector<>());
+                        GrpcAuth.runAs(meta.getUser(), () -> streaming.leave(meta, new Collector<>()));
                     } catch (Exception e) {
                         log.warn("Live consumer {} could not leave cleanly: {}", meta.getInstanceId(), e.getMessage());
                     }
@@ -324,4 +335,24 @@ public class LiveConsumerService {
             }
         }
     }
+
+    /**
+     * The text shown to the browser for a failed live consumer: the message of a broker error that is
+     * meant for clients (unknown tenant, topic or group, a conflict, an auth refusal), otherwise a
+     * generic one. Other failures can carry SQL or internal details, which belong in the log only.
+     */
+    static String clientMessage(Throwable e) {
+        if (e instanceof UserNotFoundException || e instanceof TopicNotFoundException
+                || e instanceof ConsumerNotFoundException || e instanceof ConsumerConflictException)
+            return e.getMessage();
+        if (e instanceof StatusRuntimeException sre && sre.getStatus().getDescription() != null
+                && CLIENT_STATUSES.contains(sre.getStatus().getCode()))
+            return sre.getStatus().getDescription();
+        return "Live consumer failed. See the broker logs.";
+    }
+
+    private static final Set<io.grpc.Status.Code> CLIENT_STATUSES = EnumSet.of(
+            io.grpc.Status.Code.NOT_FOUND, io.grpc.Status.Code.ALREADY_EXISTS,
+            io.grpc.Status.Code.FAILED_PRECONDITION, io.grpc.Status.Code.INVALID_ARGUMENT,
+            io.grpc.Status.Code.UNAUTHENTICATED, io.grpc.Status.Code.PERMISSION_DENIED);
 }

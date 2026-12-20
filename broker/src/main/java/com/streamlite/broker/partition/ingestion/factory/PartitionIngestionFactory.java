@@ -18,17 +18,18 @@ public class PartitionIngestionFactory {
      * those and any other type get a {@link NullPartitionIngestion} that drops the messages.
      *
      * @param type the topic's partition type
+     * @param tablePrefix schema-qualified topic name ({@link com.streamlite.broker.partition.PartitionTables#prefix})
      * @param partition partition index, as chosen by
      *        {@link com.streamlite.broker.partition.PartitionHashGenerator}
      */
-    public static BasePartitionIngestion get(TopicType type, String topicName, int partition, List<PartitionMessageDto> partitionMessageDtoList) {
+    public static BasePartitionIngestion get(TopicType type, String tablePrefix, int partition, List<PartitionMessageDto> partitionMessageDtoList) {
 
         if(type == TopicType.CLASSIC)
-            return new ClassicPartitionIngestion(topicName,partition,partitionMessageDtoList);
+            return new ClassicPartitionIngestion(tablePrefix,partition,partitionMessageDtoList);
 //        else if(type == TopicType.DISTINCT)
-//            return new DistinctPartitionIngestion(topicName,partition,partitionMessageDtoList);
+//            return new DistinctPartitionIngestion(tablePrefix,partition,partitionMessageDtoList);
 //        else if(type == TopicType.PRIORITY)
-//            return new PriorityPartitionIngestion(topicName,partition,partitionMessageDtoList);
+//            return new PriorityPartitionIngestion(tablePrefix,partition,partitionMessageDtoList);
         else
             return new NullPartitionIngestion();
 

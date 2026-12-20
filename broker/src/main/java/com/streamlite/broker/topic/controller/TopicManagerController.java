@@ -144,14 +144,15 @@ public class TopicManagerController {
 
     /**
      * Maps an unreadable body to 400. An unknown enum value (type, cleanup policy, schema type) surfaces
-     * here, wrapped by Jackson; its {@link TopicInvalidException} message is returned as is.
+     * here, wrapped by Jackson; its {@link TopicInvalidException} message is returned as is. Any other
+     * parser message names internal classes, so a fixed message is returned instead.
      */
     @ExceptionHandler(HttpMessageNotReadableException.class)
     public ResponseEntity<Object> handleError(HttpMessageNotReadableException ex) {
         Throwable cause = ex.getMostSpecificCause();
         return ResponseEntity
                 .status(HttpStatus.BAD_REQUEST)
-                .body(cause instanceof TopicInvalidException ? cause.getMessage() : ex.getMessage());
+                .body(cause instanceof TopicInvalidException ? cause.getMessage() : "Request body must be a JSON topic definition");
     }
 
     /** Maps a validation failure to 400. */

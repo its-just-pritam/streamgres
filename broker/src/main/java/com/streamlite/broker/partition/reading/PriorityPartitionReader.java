@@ -25,9 +25,9 @@ public class PriorityPartitionReader extends BasePartitionReader {
      * @param offset last offset already consumed
      * @param limit maximum number of messages to return
      */
-    public PriorityPartitionReader(String topicName, Integer partition, Long offset, Integer limit) {
+    public PriorityPartitionReader(String tablePrefix, Integer partition, Long offset, Integer limit) {
 
-        String partitionName = topicName + "_" + "partition" + "_" + partition;
+        String partitionName = tablePrefix + "_" + "partition" + "_" + partition;
         this.readerQuery = String.format("""
             WITH boundary_time AS (
                 SELECT timestamp AS ts

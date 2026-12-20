@@ -21,12 +21,12 @@ public class ClassicPartitionIngestion extends BasePartitionIngestion {
     private final List<Object[]> rows;
 
     /**
-     * Prepares one parameterised insert for {@code <topicName>_partition_<partition>} and the
+     * Prepares one parameterised insert for {@code <tablePrefix>_partition_<partition>} (the prefix is the schema-qualified topic name) and the
      * bound rows for every message; nothing is written until {@link #ingest}.
      */
-    public ClassicPartitionIngestion(String topicName, Integer partition, List<PartitionMessageDto> partitionMessageDtoList) {
+    public ClassicPartitionIngestion(String tablePrefix, Integer partition, List<PartitionMessageDto> partitionMessageDtoList) {
 
-        String partitionName = topicName + "_" + "partition" + "_" + partition;
+        String partitionName = tablePrefix + "_" + "partition" + "_" + partition;
 
         // Values are bound as parameters, so quotes or backslashes in a message cannot break the statement
         this.insertQuery = String.format("""

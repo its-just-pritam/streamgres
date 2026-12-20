@@ -1,0 +1,576 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Consuming over gRPC · Streamgres documentation</title>
+<link rel="icon" href="assets/logo.png">
+<link rel="stylesheet" href="assets/style.css">
+<script src="assets/theme.js"></script>
+<script src="assets/toc.js" defer></script>
+<script src="assets/sim.js" defer></script>
+</head>
+<body>
+<header class="topbar"><div class="topbar-inner"><a class="topbar-brand" href="/"><img src="assets/logo.png" width="28" height="28" alt="">Streamgres</a><nav class="topbar-links" aria-label="Site"><a href="/#features">Features</a><a href="index.html" aria-current="page">Docs</a></nav><button class="topbar-theme" type="button" aria-label="Switch theme"></button></div></header>
+<div class="layout">
+<!--NAV:consuming--><aside class="sidebar"><a class="guide-title" href="index.html">Documentation</a><nav><ol><li><a href="index.html">Overview</a></li><li><a href="storage.html">Topics and storage</a></li><li><a href="producing.html">Producing</a></li><li><a href="consuming.html" class="current">Consuming over gRPC</a><ol><li><a href="#sessions">The session model</a></li><li><a href="#rpcs">The six RPCs</a></li><li><a href="#auth">Authentication</a></li><li><a href="#loop">A consumer's loop</a></li><li><a href="#rebalancing">Rebalancing</a></li><li><a href="#offsets">Offsets and delivery</a></li><li><a href="#simulation">Simulation</a></li></ol></li><li><a href="platform.html">Console and live consumer</a></li><li><a href="operations.html">Operations</a></li><li><a href="known-issues.html">Known issues</a></li><li><a href="roadmap.html">Roadmap: distributed</a></li><li><a href="reference.html">API reference</a></li></ol></nav></aside><!--/NAV-->
+<main>
+
+<h1>Consuming over gRPC</h1>
+<p class="lede">Consumers read with a pull model: the client drives every step with a call, and the broker runs no timers for them. A consumer joins a group, receives one session per partition it owns, and then repeatedly heartbeats, reads and acknowledges through those sessions. All of it is in <code>ConsumerStreamingServiceImpl</code>, on port 9090.</p>
+
+<h2 id="sessions">The session model</h2>
+<p>Four ideas carry the whole design:</p>
+<div class="table-scroll"><table>
+  <tr><th>Term</th><th>What it is</th><th>Where it lives</th></tr>
+  <tr><td>Consumer group</td><td>A named reader of a topic, with one committed offset per partition, e.g. <code>billing</code></td><td><code>consumer_metadata</code> rows, created over REST</td></tr>
+  <tr><td>Instance</td><td>One client process in a group, named by the client (<code>instance_id</code>)</td><td>Only inside its sessions</td></tr>
+  <tr><td>Session</td><td>A random UUID that lets one instance read one partition for one group</td><td>Broker memory</td></tr>
+  <tr><td>Committed offset</td><td>The last offset the group acknowledged on a partition</td><td><code>consumer_metadata.partition_offset</code></td></tr>
+</table></div>
+
+<figure>
+<svg viewBox="0 0 860 300" role="img" aria-label="Two instances split three partitions, one session per partition">
+  <defs><marker id="a-sm" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="head"/></marker></defs>
+  <text class="th" x="20" y="28">Group billing on topic orders: 3 partitions, 2 instances, 3 sessions</text>
+
+  <rect class="box" x="20" y="56" width="200" height="94" rx="8"/>
+  <text class="tb" x="34" y="80">instance billing-1</text>
+  <text class="ts" x="34" y="100">a client process</text>
+  <rect class="box" x="20" y="178" width="200" height="94" rx="8"/>
+  <text class="tb" x="34" y="202">instance billing-2</text>
+  <text class="ts" x="34" y="222">another client process</text>
+
+  <rect class="acc" x="300" y="56" width="250" height="56" rx="8"/>
+  <text class="ta" x="314" y="78">session 8cfbe9d3…</text>
+  <text class="ts" x="314" y="98">reads partition 1</text>
+  <rect class="acc" x="300" y="150" width="250" height="56" rx="8"/>
+  <text class="ta" x="314" y="172">session ee181d6f…</text>
+  <text class="ts" x="314" y="192">reads partition 0</text>
+  <rect class="acc" x="300" y="216" width="250" height="56" rx="8"/>
+  <text class="ta" x="314" y="238">session 26abae7b…</text>
+  <text class="ts" x="314" y="258">reads partition 2</text>
+
+  <rect class="vio" x="630" y="56" width="210" height="56" rx="8"/>
+  <text class="tm" x="644" y="80">orders_partition_1</text>
+  <text class="ts" x="644" y="98">committed offset 2</text>
+  <rect class="vio" x="630" y="150" width="210" height="56" rx="8"/>
+  <text class="tm" x="644" y="174">orders_partition_0</text>
+  <text class="ts" x="644" y="192">committed offset 0</text>
+  <rect class="vio" x="630" y="216" width="210" height="56" rx="8"/>
+  <text class="tm" x="644" y="240">orders_partition_2</text>
+  <text class="ts" x="644" y="258">committed offset 0</text>
+
+  <path class="line" d="M220 84H300" marker-end="url(#a-sm)"/>
+  <path class="line" d="M220 210H260V178H300" marker-end="url(#a-sm)"/>
+  <path class="line" d="M260 210V244H300" marker-end="url(#a-sm)"/>
+  <path class="line" d="M550 84H630" marker-end="url(#a-sm)"/>
+  <path class="line" d="M550 178H630" marker-end="url(#a-sm)"/>
+  <path class="line" d="M550 244H630" marker-end="url(#a-sm)"/>
+</svg>
+<figcaption><b>A real assignment</b>, from the <a href="#walkthrough">rebalance walkthrough</a> below. Each partition has exactly one owner, and an instance holds as many sessions as partitions it owns. The group must exist before anyone joins: <code>join</code> on an unknown group fails with gRPC <code>NOT_FOUND</code>.</figcaption>
+</figure>
+
+<h3 id="maps">The in-memory maps</h3>
+<p>All membership state is three static <code>ConcurrentHashMap</code>s in <code>ConsumerConnections</code>. Nothing here is persisted or shared between processes. A broker restart ends every session and clients must join again; committed offsets survive because they are in the database.</p>
+
+<figure>
+<svg viewBox="0 0 860 330" role="img" aria-label="activeUsers and activeSessions point at the same LivePartition records">
+  <defs><marker id="a-mp" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="head"/></marker></defs>
+  <text class="th" x="20" y="28">Two indexes over the same LivePartition records</text>
+
+  <rect class="box" x="20" y="48" width="150" height="40" rx="6"/><text class="tm" x="32" y="73">activeUsers</text>
+  <rect class="box" x="40" y="104" width="150" height="34" rx="6"/><text class="tm" x="52" y="126">"ADMIN"</text>
+  <text class="ts" x="198" y="126">LiveUser</text>
+  <rect class="box" x="60" y="150" width="150" height="34" rx="6"/><text class="tm" x="72" y="172">"orders"</text>
+  <text class="ts" x="218" y="172">LiveTopic</text>
+  <rect class="box" x="80" y="196" width="150" height="34" rx="6"/><text class="tm" x="92" y="218">"billing"</text>
+  <text class="ts" x="238" y="218">LiveConsumerGroup</text>
+  <path class="line" d="M30 88V121H40"/>
+  <path class="line" d="M50 138V167H60"/>
+  <path class="line" d="M70 184V213H80"/>
+  <path class="line" d="M90 230V262H360" marker-end="url(#a-mp)"/>
+  <text class="ts" x="100" y="254">partitions: 0 → · 1 → · 2 →</text>
+
+  <rect class="acc" x="360" y="216" width="250" height="100" rx="8"/>
+  <text class="tb" x="374" y="238">LivePartition (partition 1)</text>
+  <text class="tms" x="374" y="256">instanceId  billing-1</text>
+  <text class="tms" x="374" y="272">session     8cfbe9d3…</text>
+  <text class="tms" x="374" y="288">offset 0 · timeout 300</text>
+  <text class="tms" x="374" y="304">lastUpdated 19:49:22</text>
+
+  <rect class="box" x="660" y="48" width="180" height="40" rx="6"/><text class="tm" x="672" y="73">activeSessions</text>
+  <rect class="box" x="660" y="104" width="180" height="34" rx="6"/><text class="tm" x="672" y="126">"8cfbe9d3…"</text>
+  <path class="line" d="M750 88V104"/>
+  <path class="line" d="M750 138V266H610" marker-end="url(#a-mp)"/>
+
+  <rect class="box" x="360" y="48" width="250" height="40" rx="6"/><text class="tm" x="372" y="73">consumerStateMap</text>
+  <rect class="box" x="380" y="104" width="230" height="34" rx="6"/><text class="tm" x="392" y="126">"ADMIN;orders;billing"</text>
+  <path class="line" d="M370 88V121H380"/>
+  <rect class="good" x="430" y="150" width="90" height="26" rx="13"/><text class="tg mid" x="475" y="168">ACTIVE</text>
+  <path class="line" d="M475 138V150"/>
+</svg>
+<figcaption><b>Who owns what (left), is this session alive (right), and is the group busy (top).</b> <code>listen</code>, <code>ack</code> and <code>pulse</code> start from <code>activeSessions</code>; rebalancing rewrites <code>activeUsers</code>; <code>consumerStateMap</code> acts as a coarse lock.</figcaption>
+</figure>
+
+<div class="table-scroll"><table>
+  <tr><th>Map</th><th>Key → value</th><th>Answers</th></tr>
+  <tr><td><code>activeSessions</code></td><td>session id → <code>LivePartition</code></td><td>Is this session alive, and which partition is it for?</td></tr>
+  <tr><td><code>activeUsers</code></td><td class="wrap">tenant → <code>LiveUser</code> → topic → <code>LiveTopic</code> → group → <code>LiveConsumerGroup</code> → partition → <code>LivePartition</code></td><td>Who owns each partition of a group right now?</td></tr>
+  <tr><td><code>consumerStateMap</code></td><td><code>"user;topic;group"</code> → state</td><td>Is the group mid-rebalance? <span class="pill idle">IDLE</span> <span class="pill reb">REBALANCING</span> <span class="pill act">ACTIVE</span></td></tr>
+</table></div>
+
+<p>A <code>LivePartition</code> holds:</p>
+<div class="table-scroll"><table>
+  <tr><th>Field</th><th>Meaning</th></tr>
+  <tr><td><code>user</code>, <code>topic</code>, <code>consumer</code>, <code>partition</code></td><td>Which group and partition this assignment is for</td></tr>
+  <tr><td><code>instanceId</code></td><td>The instance that owns it</td></tr>
+  <tr><td><code>session</code></td><td>Its session id</td></tr>
+  <tr><td><code>offset</code></td><td>The session's view of the committed offset: loaded from the database at assignment, raised by acks</td></tr>
+  <tr><td><code>timeout</code></td><td>Seconds without a heartbeat before the session counts as dead; at least 300</td></tr>
+  <tr><td><code>lastUpdated</code></td><td>Time of assignment, or of the last <code>listen</code> heartbeat, <code>pulse</code> or matching <code>ack</code></td></tr>
+</table></div>
+
+<div class="warn"><p><strong>Liveness is lazy.</strong> Nothing expires a session on a clock. A session whose heartbeats stopped stays in <code>activeSessions</code>, keeps working if someone uses it, and is only dropped the next time the group rebalances.</p></div>
+
+<h2 id="rpcs">The six RPCs</h2>
+<p>The contract is <code>ConsumerStreamingService</code> in <code>broker/src/main/proto/streamgres.proto</code>. Calls before joining name the group by <code>user</code>, <code>topic</code> and <code>consumer_group</code>; after joining, calls name a session.</p>
+<div class="table-scroll"><table>
+  <tr><th>RPC</th><th>Shape</th><th>Does</th><th>Tells the client</th></tr>
+  <tr><td><code>join</code></td><td>metadata → stream of assignments</td><td>Adds the instance and rebalances every partition of the group. Every existing session of the group is replaced.</td><td>One <code>ACTIVE</code> assignment (partition + session) per partition it now owns, possibly none. A single <code>REBALANCING</code> message with no partition means another rebalance is running: retry later.</td></tr>
+  <tr><td><code>refresh</code></td><td>metadata → stream of assignments</td><td>Looks up the instance's current assignments, without rebalancing.</td><td>Its current sessions. Nothing if it is no longer a member. A status message if the group is not <code>ACTIVE</code>.</td></tr>
+  <tr><td><code>pulse</code></td><td>heartbeat → health</td><td>Sets the session's <code>lastUpdated</code> to now, if the session exists.</td><td><code>connected = false</code> means the session is gone (or is another tenant's): refresh or rejoin.</td></tr>
+  <tr><td><code>listen</code></td><td>stream of heartbeats → stream of messages</td><td>For each heartbeat, refreshes the session's <code>lastUpdated</code> like a pulse, then reads up to the instance's batch size (set on <code>join</code>, 10 by default) rows after the group's committed offset on that session's partition.</td><td>The messages, oldest first. An unknown, expired or reassigned session, or another tenant's, ends the stream with <code>NOT_FOUND</code>: refresh or rejoin. A failed read ends it with the matching status, such as <code>NOT_FOUND</code> for a deleted topic.</td></tr>
+  <tr><td><code>ack</code></td><td>stream of acks → stream of health</td><td>Commits <code>offset</code> for the session's partition, never moving it backwards, and refreshes <code>lastUpdated</code>.</td><td><code>connected = true</code> if committed. <code>false</code> if the session is gone, belongs to another tenant, or the ack names a partition the session no longer owns.</td></tr>
+  <tr><td><code>leave</code></td><td>metadata → health</td><td>Ends every session of the group, not just the caller's, and empties its assignment.</td><td>Always <code>connected = false</code>. The other instances find out on their next pulse or ack, and must join again.</td></tr>
+</table></div>
+
+<div class="warn">
+<p>Three details trip up client authors:</p>
+<ul>
+  <li><strong><code>ack</code> is a bidirectional stream, but the broker answers one ack and then completes.</strong> Open a new <code>ack</code> call per acknowledgement.</li>
+  <li><strong>Open one <code>listen</code> stream per session.</strong> A heartbeat for a session that is gone ends the whole stream with <code>NOT_FOUND</code>, so sessions sharing a stream would all lose it.</li>
+  <li><strong>Proto3 JSON drops default values.</strong> In grpcurl output, an assignment for partition 0 has no <code>partition</code> field at all, and <code>connected: false</code> prints as an empty <code>{}</code>. Treat a missing field as its zero value.</li>
+</ul>
+</div>
+
+<h3 id="sequence">One consumer's conversation</h3>
+<figure>
+<svg viewBox="0 0 860 640" role="img" aria-label="Join once, then listen and ack on each session, pulsing only during long processing">
+  <defs><marker id="a-seq" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="head"/></marker></defs>
+  <rect class="box" x="50" y="20" width="140" height="40" rx="8"/><text class="tb mid" x="120" y="45">Consumer</text>
+  <rect class="box" x="270" y="20" width="140" height="40" rx="8"/><text class="tb mid" x="340" y="45">gRPC service</text>
+  <rect class="acc" x="490" y="20" width="140" height="40" rx="8"/><text class="tb mid" x="560" y="45">Session maps</text>
+  <rect class="vio" x="690" y="20" width="140" height="40" rx="8"/><text class="tb mid" x="760" y="45">TimescaleDB</text>
+  <path class="life" d="M120 60V620"/><path class="life" d="M340 60V620"/><path class="life" d="M560 60V620"/><path class="life" d="M760 60V620"/>
+
+  <path class="line" d="M120 96H340" marker-end="url(#a-seq)"/><text class="tm mid" x="230" y="89">join(group, instance_id)</text>
+  <path class="line" d="M340 128H560" marker-end="url(#a-seq)"/><text class="tm mid" x="450" y="121">balancePartitions</text>
+  <path class="line" d="M340 160H760" marker-end="url(#a-seq)"/><text class="tm mid" x="660" y="153">read committed offsets</text>
+  <path class="dash" d="M340 192H120" marker-end="url(#a-seq)"/><text class="tm mid" x="230" y="185">a session per partition</text>
+
+  <rect class="zone" x="30" y="214" width="820" height="286" rx="8" style="fill-opacity:0.45"/>
+  <text class="ts" x="42" y="232">loop, for each session it holds</text>
+
+  <path class="line" d="M120 262H340" marker-end="url(#a-seq)"/><text class="tm mid" x="230" y="255">listen(session)</text>
+  <path class="line" d="M340 290H560" marker-end="url(#a-seq)"/><text class="tm mid" x="450" y="283">lastUpdated = now</text>
+  <path class="line" d="M340 318H760" marker-end="url(#a-seq)"/><text class="tm mid" x="660" y="311">offset &gt; committed LIMIT batch_size</text>
+  <path class="dash" d="M340 346H120" marker-end="url(#a-seq)"/><text class="tm mid" x="230" y="339">up to batch_size messages</text>
+  <path class="line" d="M120 386H340" marker-end="url(#a-seq)"/><text class="tm mid" x="230" y="379">ack(partition, offset)</text>
+  <path class="line" d="M340 414H760" marker-end="url(#a-seq)"/><text class="tm mid" x="660" y="407">write partition_offset</text>
+  <path class="dash" d="M120 454H340" marker-end="url(#a-seq)"/><text class="ts mid" x="230" y="447">pulse(session), only if processing runs long</text>
+  <path class="dash" d="M340 482H560" marker-end="url(#a-seq)"/><text class="ts mid" x="450" y="475">lastUpdated = now</text>
+
+  <path class="line" d="M120 548H340" marker-end="url(#a-seq)"/><text class="tm mid" x="230" y="541">leave(group)</text>
+  <path class="rline" d="M340 580H560"/><path d="M552 575L562 580L552 585z" class="rhead"/><text class="tr mid" x="450" y="573">reset the whole group</text>
+  <path class="dash" d="M340 608H120" marker-end="url(#a-seq)"/><text class="tm mid" x="230" y="601">connected: false</text>
+</svg>
+<figcaption><b>Dashed arrows are responses.</b> A consumer calls <code>join</code> once; everything after that is per session, that is per partition it holds.</figcaption>
+</figure>
+
+<h2 id="auth">Authentication</h2>
+<p>Every call carries the tenant's client secret, the same one producers send as <code>X-Client-Secret</code>, as gRPC metadata named <code>x-client-secret</code>. Generate or regenerate it on the console's <b>Account</b> page.</p>
+<div class="table-scroll"><table>
+  <tr><th>Call</th><th>Rule</th><th>If it fails</th></tr>
+  <tr><td><code>join</code>, <code>refresh</code>, <code>leave</code></td><td><code>user</code> must be the secret's tenant</td><td><code>PERMISSION_DENIED</code></td></tr>
+  <tr><td><code>listen</code>, <code>ack</code>, <code>pulse</code></td><td>The session must belong to the secret's tenant</td><td>Treated as an unknown session: <code>listen</code> ends with <code>NOT_FOUND</code>, <code>ack</code> and <code>pulse</code> answer <code>connected = false</code>. Other tenants' sessions are not revealed.</td></tr>
+  <tr><td>Any call</td><td>The secret, if sent, must be the tenant's current one</td><td><code>UNAUTHENTICATED</code></td></tr>
+</table></div>
+<p><code>GrpcClientAuthInterceptor</code> checks the secret <strong>once per call</strong>. For the <code>listen</code> and <code>ack</code> streams that is once per stream, not per heartbeat or message. It looks the secret up by its SHA-256 hash in an in-memory cache (<code>ClientSecretCache</code>, re-read after 60 seconds), and stores the tenant on the call's gRPC <code>Context</code>. The per-request checks compare that tenant with the session's owner, which is already in memory. The cost is a hash and two map lookups per call, against the database read every <code>listen</code> heartbeat already does.</p>
+<p>Regenerating the secret evicts it from the cache, so the old secret is rejected for new calls at once. Calls and streams that are already open keep running until they end. To bound that, the broker closes every gRPC connection after <code>GRPC_MAX_CONNECTION_AGE</code> (default 1 hour): it tells the client to reconnect, lets open calls run for <code>GRPC_MAX_CONNECTION_AGE_GRACE</code> (default 1 minute), then cuts them off with <code>UNAVAILABLE</code>. A revoked secret therefore stops working within about an hour and a minute.</p>
+<div class="tip"><p><strong>Clients:</strong> gRPC channels reconnect on their own, so new calls just work. A client that keeps one <code>listen</code> or <code>ack</code> stream open for long must reopen it when it ends with <code>UNAVAILABLE</code>; its sessions are unaffected. The client above opens a new stream per heartbeat, so it never notices.</p></div>
+<div class="note"><p><strong>Calls without a secret</strong> are governed by <code>GRPC_AUTH_REQUIRED</code> (<code>streamgres.auth.grpc-required</code>). With <code>true</code>, the default, they fail with <code>UNAUTHENTICATED</code>. With <code>false</code> (warn mode) they are allowed; the broker logs a warning per method at most once a minute, with the caller's address, and counts them in <code>streamgres_grpc_auth_total{result="missing-allowed"}</code>. A wrong secret is rejected in both modes. The console's <a href="platform.html">live consumer</a> calls the service inside the broker as the signed-in tenant, so it works in both.</p></div>
+
+<h2 id="loop">A consumer's loop</h2>
+<ol class="steps">
+  <li><strong>Join</strong> with <code>user</code>, <code>topic</code>, <code>consumer_group</code>, a stable <code>instance_id</code>, a <code>timeout</code> in seconds and, optionally, a <code>batch_size</code>: the most messages one heartbeat returns, 1 to 100 (0 or unset means 10; anything else is refused with <code>INVALID_ARGUMENT</code>). Keep the returned partition → session map. On a <code>REBALANCING</code> reply, wait a few seconds and join again.</li>
+  <li><strong>Every poll interval, for each session:</strong> send one heartbeat on <code>listen</code>, which also keeps the session alive, and receive up to <code>batch_size</code> messages; process them; <code>ack</code> the highest processed offset. If processing a batch can take close to the session timeout, <code>pulse</code> the session while it runs. If <code>listen</code> ends with <code>NOT_FOUND</code>, or <code>ack</code> or <code>pulse</code> says <code>connected = false</code>, go to step 3.</li>
+  <li><strong>Recover with <code>refresh</code></strong> under the same <code>instance_id</code>. New sessions in the reply: use them and carry on. An empty reply means a <code>leave</code> reset the group: join again. A status reply: wait and retry.</li>
+  <li><strong>On shutdown, call <code>leave</code></strong>, knowing it makes every other member rejoin.</li>
+</ol>
+
+<h3 id="grpcurl">Trying it by hand with grpcurl</h3>
+<p><a href="https://github.com/fullstorydev/grpcurl">grpcurl</a> can call every RPC from a terminal. Point it at the proto file and pass the client secret as metadata, run from the repository root:</p>
+<pre data-title="shell"><code>P="-plaintext -import-path broker/src/main/proto -proto streamgres.proto -H x-client-secret:$STREAMGRES_CLIENT_SECRET"
+
+<span class="c"># 1. join: returns one assignment per partition this instance now owns</span>
+grpcurl $P -d '{"user":"ADMIN","topic":"orders","consumer_group":"billing","instance_id":"worker-a","timeout":300,"batch_size":50}' \
+  localhost:9090 ConsumerStreamingService/join</code></pre>
+<pre data-title="output for one of the assignments"><code><span class="out">{
+  "topic": "orders",
+  "consumerGroup": "billing",
+  "consumerId": "billing-1",
+  "partition": 1,
+  "session": "53016b22-7b4f-4344-9704-745b40096a0b",
+  "consumerStatus": "ACTIVE"
+}</span></code></pre>
+<div class="note"><p><code>consumerId</code> is the group name plus the partition number (<code>billing-1</code> is "billing, partition 1"). It is not your instance id.</p></div>
+<pre data-title="shell"><code>S=53016b22-7b4f-4344-9704-745b40096a0b
+
+<span class="c"># 2. pulse (optional): check the session without fetching; listen keeps it alive too</span>
+grpcurl $P -d "{\"session\":\"$S\"}" localhost:9090 ConsumerStreamingService/pulse
+<span class="out">{ "connected": true }</span>
+
+<span class="c"># 3. listen: one heartbeat in, up to batch_size (here 50) messages out (bytes are base64 in JSON)</span>
+grpcurl $P -d "{\"session\":\"$S\"}" localhost:9090 ConsumerStreamingService/listen
+<span class="out">{ "key": "order-42", "message": "eyJzdGF0dXMiOiJjcmVhdGVkIn0=", "partition": 1, "offset": "1", "timestamp": "…" }
+{ "key": "order-42", "message": "eyJzdGF0dXMiOiJwYWlkIn0=",     "partition": 1, "offset": "2", "timestamp": "…" }</span>
+
+<span class="c"># 4. ack: commit offset 2 on partition 1</span>
+grpcurl $P -d "{\"session\":\"$S\",\"partition\":1,\"offset\":2}" localhost:9090 ConsumerStreamingService/ack
+<span class="out">{ "connected": true }</span>
+
+<span class="c"># 5. listen again: nothing left above offset 2, so no output</span>
+grpcurl $P -d "{\"session\":\"$S\"}" localhost:9090 ConsumerStreamingService/listen</code></pre>
+<p><code>eyJzdGF0dXMiOiJjcmVhdGVkIn0=</code> is base64 for <code>{"status":"created"}</code>. Offsets are printed as strings because proto3 JSON writes 64-bit integers that way.</p>
+
+<h3 id="java">A complete client in Java</h3>
+<p>The generated stubs live in <code>com.streamlite.broker.grpc</code>. This client follows the loop above. It attaches the client secret to every call with a metadata interceptor. <code>listen</code> and <code>ack</code> are bidirectional, so the helpers send one request, close their side, and wait for the broker to finish.</p>
+<pre data-title="java"><code><span class="k">import</span> com.streamlite.broker.grpc.*;
+<span class="k">import</span> io.grpc.*;
+<span class="k">import</span> io.grpc.stub.MetadataUtils;
+<span class="k">import</span> io.grpc.stub.StreamObserver;
+<span class="k">import</span> java.util.*;
+<span class="k">import</span> java.util.concurrent.*;
+
+<span class="k">public class</span> BillingConsumer {
+
+    <span class="k">public static void</span> main(String[] args) <span class="k">throws</span> Exception {
+        ManagedChannel channel = ManagedChannelBuilder.forAddress(<span class="s">"localhost"</span>, <span class="n">9090</span>).usePlaintext().build();
+        Metadata auth = <span class="k">new</span> Metadata();
+        auth.put(Metadata.Key.of(<span class="s">"x-client-secret"</span>, Metadata.ASCII_STRING_MARSHALLER),
+                System.getenv(<span class="s">"STREAMGRES_CLIENT_SECRET"</span>));
+        ClientInterceptor withSecret = MetadataUtils.newAttachHeadersInterceptor(auth);
+        <span class="k">var</span> blocking = ConsumerStreamingServiceGrpc.newBlockingStub(channel).withInterceptors(withSecret);
+        <span class="k">var</span> async = ConsumerStreamingServiceGrpc.newStub(channel).withInterceptors(withSecret);
+
+        RpcConsumerMetadata me = RpcConsumerMetadata.newBuilder()
+                .setUser(<span class="s">"ADMIN"</span>).setTopic(<span class="s">"orders"</span>).setConsumerGroup(<span class="s">"billing"</span>)
+                .setInstanceId(<span class="s">"worker-a"</span>)       <span class="c">// stable across restarts</span>
+                .setTimeout(<span class="n">300</span>)                <span class="c">// seconds; the broker uses at least 300</span>
+                .setBatchSize(<span class="n">50</span>)               <span class="c">// messages per heartbeat, 1–100; 0 means 10</span>
+                .build();
+
+        Map&lt;Integer, String&gt; sessions = active(blocking.join(me));   <span class="c">// partition -&gt; session</span>
+        Map&lt;Integer, Long&gt; done = <span class="k">new</span> HashMap&lt;&gt;();                  <span class="c">// highest offset handled</span>
+
+        Runtime.getRuntime().addShutdownHook(<span class="k">new</span> Thread(() -&gt; blocking.leave(me)));
+
+        <span class="k">while</span> (<span class="k">true</span>) {
+            <span class="k">boolean</span> lost = sessions.isEmpty();
+            <span class="k">for</span> (<span class="k">var</span> e : sessions.entrySet()) {
+                <span class="k">int</span> partition = e.getKey();
+                Heartbeat hb = Heartbeat.newBuilder().setSession(e.getValue()).build();
+
+                List&lt;StreamgresMessage&gt; batch = listenOnce(async, hb);   <span class="c">// also keeps the session alive</span>
+                <span class="k">if</span> (batch == <span class="k">null</span>) { lost = <span class="k">true</span>; <span class="k">break</span>; }        <span class="c">// session gone: NOT_FOUND</span>
+
+                <span class="k">long</span> highest = done.getOrDefault(partition, <span class="n">0L</span>);
+                <span class="k">for</span> (StreamgresMessage m : batch) {
+                    <span class="k">if</span> (m.getOffset() &lt;= highest) <span class="k">continue</span>;    <span class="c">// already handled: at-least-once</span>
+                    System.out.printf(<span class="s">"p%d #%d %s %s%n"</span>, m.getPartition(), m.getOffset(),
+                            m.getKey(), m.getMessage().toStringUtf8());
+                    highest = m.getOffset();
+                }
+                <span class="k">if</span> (highest &gt; done.getOrDefault(partition, <span class="n">0L</span>)) {
+                    done.put(partition, highest);
+                    Acknowledgement ack = Acknowledgement.newBuilder()
+                            .setSession(e.getValue()).setPartition(partition).setOffset(highest).build();
+                    <span class="k">if</span> (!ackOnce(async, ack)) { lost = <span class="k">true</span>; <span class="k">break</span>; }
+                }
+            }
+            <span class="k">if</span> (lost) {                                  <span class="c">// rebalanced or reset: find our partitions again</span>
+                sessions = active(blocking.refresh(me));
+                <span class="k">if</span> (sessions.isEmpty()) sessions = active(blocking.join(me));
+                done.clear();                            <span class="c">// partitions may have moved</span>
+            }
+            Thread.sleep(<span class="n">1000</span>);                          <span class="c">// at most 50 (batch_size) messages per partition per tick</span>
+        }
+    }
+
+    <span class="c">/** Keeps only live assignments; a REBALANCING reply yields an empty map, so the caller retries. */</span>
+    <span class="k">static</span> Map&lt;Integer, String&gt; active(Iterator&lt;PartitionAssignmentMetadata&gt; replies) {
+        Map&lt;Integer, String&gt; out = <span class="k">new</span> HashMap&lt;&gt;();
+        replies.forEachRemaining(a -&gt; {
+            <span class="k">if</span> (<span class="s">"ACTIVE"</span>.equals(a.getConsumerStatus()) &amp;&amp; !a.getSession().isEmpty())
+                out.put(a.getPartition(), a.getSession());
+        });
+        <span class="k">return</span> out;
+    }
+
+    <span class="c">/** One heartbeat on its own stream; returns null if the broker no longer knows the session. */</span>
+    <span class="k">static</span> List&lt;StreamgresMessage&gt; listenOnce(ConsumerStreamingServiceGrpc.ConsumerStreamingServiceStub async,
+                                              Heartbeat hb) <span class="k">throws</span> Exception {
+        List&lt;StreamgresMessage&gt; out = <span class="k">new</span> ArrayList&lt;&gt;();
+        CompletableFuture&lt;Void&gt; finished = <span class="k">new</span> CompletableFuture&lt;&gt;();
+        StreamObserver&lt;Heartbeat&gt; requests = async.listen(<span class="k">new</span> StreamObserver&lt;&gt;() {
+            <span class="k">public void</span> onNext(StreamgresMessage m) { out.add(m); }
+            <span class="k">public void</span> onError(Throwable t) { finished.completeExceptionally(t); }
+            <span class="k">public void</span> onCompleted() { finished.complete(<span class="k">null</span>); }
+        });
+        requests.onNext(hb);
+        requests.onCompleted();          <span class="c">// the broker answers the heartbeat, then completes too</span>
+        <span class="k">try</span> {
+            finished.get(<span class="n">10</span>, TimeUnit.SECONDS);
+        } <span class="k">catch</span> (ExecutionException ex) {
+            <span class="k">if</span> (Status.fromThrowable(ex.getCause()).getCode() == Status.Code.NOT_FOUND) <span class="k">return null</span>;
+            <span class="k">throw</span> ex;
+        }
+        <span class="k">return</span> out;
+    }
+
+    <span class="k">static boolean</span> ackOnce(ConsumerStreamingServiceGrpc.ConsumerStreamingServiceStub async,
+                           Acknowledgement ack) <span class="k">throws</span> Exception {
+        CompletableFuture&lt;Boolean&gt; result = <span class="k">new</span> CompletableFuture&lt;&gt;();
+        StreamObserver&lt;Acknowledgement&gt; requests = async.ack(<span class="k">new</span> StreamObserver&lt;&gt;() {
+            <span class="k">public void</span> onNext(HealthStatus s) { result.complete(s.getConnected()); }
+            <span class="k">public void</span> onError(Throwable t) { result.completeExceptionally(t); }
+            <span class="k">public void</span> onCompleted() { result.complete(<span class="k">false</span>); }
+        });
+        requests.onNext(ack);            <span class="c">// one ack per call: the broker completes after answering</span>
+        requests.onCompleted();
+        <span class="k">return</span> result.get(<span class="n">10</span>, TimeUnit.SECONDS);
+    }
+}</code></pre>
+<div class="tip"><p>The browser live consumer, <code>LiveConsumerService.LiveStream.tick()</code>, implements the same loop inside the broker and is the best reference in the repository. See <a href="platform.html#live">Console and live consumer</a>.</p></div>
+
+<h2 id="rebalancing">Rebalancing</h2>
+<p>Every <code>join</code> reassigns all of a group's partitions from scratch, and every <code>leave</code> wipes the assignment so all members must join again. There is no incremental handover: membership changes are rare and the table is small, so the code recomputes it.</p>
+
+<h3 id="states">Group states</h3>
+<figure>
+<svg viewBox="0 0 860 250" role="img" aria-label="A group is REBALANCING while a join or leave runs">
+  <defs><marker id="a-gs" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="head"/></marker></defs>
+  <circle class="dot" cx="110" cy="36" r="7"/>
+  <path class="line" d="M110 43V90" marker-end="url(#a-gs)"/>
+  <text class="ts" x="122" y="70">first join or refresh</text>
+
+  <rect class="box" x="20" y="90" width="180" height="90" rx="10"/>
+  <text class="th" x="36" y="118" style="fill:var(--ink-soft)">IDLE</text>
+  <text class="ts" x="36" y="140">no assignment: before the</text>
+  <text class="ts" x="36" y="156">first join, or after a leave</text>
+
+  <rect class="warnb" x="340" y="90" width="200" height="90" rx="10"/>
+  <text class="th" x="356" y="118" style="fill:var(--warn)">REBALANCING</text>
+  <text class="ts" x="356" y="140">other joins get REBALANCING</text>
+  <text class="ts" x="356" y="156">refresh returns the state</text>
+  <text class="ts" x="356" y="172">leave waits 10 s, up to 3 times</text>
+
+  <rect class="good" x="680" y="90" width="160" height="90" rx="10"/>
+  <text class="th" x="696" y="118" style="fill:var(--good)">ACTIVE</text>
+  <text class="ts" x="696" y="140">assignment settled;</text>
+  <text class="ts" x="696" y="156">refresh returns sessions</text>
+
+  <path class="line" d="M200 118H340" marker-end="url(#a-gs)"/><text class="tm mid" x="270" y="110">join</text>
+  <path class="line" d="M540 118H680" marker-end="url(#a-gs)"/><text class="tm mid" x="610" y="110">balanced</text>
+  <path class="line" d="M680 156H540" marker-end="url(#a-gs)"/><text class="tm mid" x="610" y="176">join or leave</text>
+  <path class="line" d="M340 156H200" marker-end="url(#a-gs)"/><text class="tm mid" x="270" y="176">leave done</text>
+  <text class="ts" x="20" y="228">One state per "user;topic;group" in consumerStateMap, in memory only.</text>
+</svg>
+</figure>
+
+<h3 id="balance">How <code>balancePartitions</code> assigns</h3>
+<ol class="steps">
+  <li><strong>Collect instances:</strong> every instance that owns a partition in the current assignment, plus the one joining. Instances whose heartbeats stopped are still counted.</li>
+  <li><strong>Retire sessions:</strong> remove every old session of the group from <code>activeSessions</code>.</li>
+  <li><strong>Find reusable sessions:</strong> an instance's old session can be reused if <code>lastUpdated + timeout</code> is still in the future.</li>
+  <li><strong>Assign round-robin:</strong> for each partition <em>p</em>, the owner is <code>instances[p % instanceCount]</code>. The list order comes from a <code>HashSet</code>, so which instance gets which partition is effectively arbitrary.</li>
+  <li><strong>Build each <code>LivePartition</code>:</strong> reuse one of the owner's live sessions or mint a new UUID; set <code>timeout</code> to max(300, the requested timeout); set <code>lastUpdated</code> to now; load <code>offset</code> from the committed offset; register it in <code>activeSessions</code>.</li>
+</ol>
+
+<h3 id="walkthrough">Walkthrough: a second instance joins, then leaves</h3>
+<p>This is a real run, with two live consumers started from a terminal a few seconds apart, both with <code>autoAck=false</code>. Watch the sessions.</p>
+
+<figure>
+<svg viewBox="0 0 860 470" role="img" aria-label="Four moments of a rebalance">
+  <text class="th" x="20" y="28">Partitions of group billing, at four moments</text>
+
+  <!-- frame 1 -->
+  <text class="tb" x="20" y="66">① billing-1 joins alone</text>
+  <rect class="acc" x="250" y="46" width="190" height="36" rx="6"/><text class="tms" x="262" y="69">p0 · billing-1 · 1f21da31</text>
+  <rect class="acc" x="450" y="46" width="190" height="36" rx="6"/><text class="tms" x="462" y="69">p1 · billing-1 · 8cfbe9d3</text>
+  <rect class="acc" x="650" y="46" width="190" height="36" rx="6"/><text class="tms" x="662" y="69">p2 · billing-1 · 707541e1</text>
+  <text class="ts" x="250" y="102">It is the only instance, so it gets every partition: 3 new sessions.</text>
+
+  <!-- frame 2 -->
+  <text class="tb" x="20" y="166">② billing-2 joins</text>
+  <rect class="vio" x="250" y="146" width="190" height="36" rx="6"/><text class="tms" x="262" y="169">p0 · billing-2 · ee181d6f</text>
+  <rect class="acc" x="450" y="146" width="190" height="36" rx="6"/><text class="tms" x="462" y="169">p1 · billing-1 · 8cfbe9d3</text>
+  <rect class="vio" x="650" y="146" width="190" height="36" rx="6"/><text class="tms" x="662" y="169">p2 · billing-2 · 26abae7b</text>
+  <text class="ts" x="250" y="202">billing-1 keeps p1 with the same session (it was still live).</text>
+  <text class="ts" x="250" y="218">billing-2 gets p0 and p2 and is sent their messages again, since none were acked.</text>
+  <text class="ts" x="250" y="234">billing-1's old p0 and p2 sessions are gone: its next pulse on them says connected: false.</text>
+
+  <!-- frame 3 -->
+  <text class="tb" x="20" y="300">③ billing-2 leaves</text>
+  <rect class="badb" x="250" y="280" width="590" height="36" rx="6"/><text class="tr mid" x="545" y="303">leave resets the whole group: every session is dropped, state IDLE</text>
+  <text class="tb" x="20" y="370">④ billing-1 recovers</text>
+  <rect class="acc" x="250" y="350" width="190" height="36" rx="6"/><text class="tms" x="262" y="373">p0 · billing-1 · 52d09a25</text>
+  <rect class="acc" x="450" y="350" width="190" height="36" rx="6"/><text class="tms" x="462" y="373">p1 · billing-1 · d9af956b</text>
+  <rect class="acc" x="650" y="350" width="190" height="36" rx="6"/><text class="tms" x="662" y="373">p2 · billing-1 · 6007de3c</text>
+  <text class="ts" x="250" y="406">Its sessions failed, refresh found nothing, so it joined again: all partitions, 3 new sessions.</text>
+  <text class="ts" x="250" y="422">Nothing was lost: committed offsets are in the database, and reading resumes from them.</text>
+  <path class="dash" d="M20 446H840"/>
+  <text class="ts" x="20" y="464">Blue: billing-1. Violet: billing-2. Session ids are the first 8 characters of the real UUIDs.</text>
+</svg>
+</figure>
+
+<p>The SSE events billing-1 received during that run tell the same story (trimmed):</p>
+<pre data-title="billing-1's events"><code><span class="out">status      {"state":"JOINING"}
+assignment  {"partitions":[{"partition":0,…"1f21da31…"},{"partition":1,…"8cfbe9d3…"},{"partition":2,…"707541e1…"}]}
+status      {"state":"CONSUMING"}
+assignment  {"partitions":[{"partition":1,"session":"8cfbe9d3…"}]}                 <span class="c">← after billing-2 joined</span>
+status      {"state":"CONSUMING"}
+assignment  {"partitions":[{"partition":0,…"52d09a25…"},{"partition":1,…"d9af956b…"},{"partition":2,…"6007de3c…"}]}   <span class="c">← after billing-2 left</span>
+status      {"state":"CONSUMING"}</span></code></pre>
+
+<p>Each instance learns about a rebalance on its next call:</p>
+<div class="table-scroll"><table>
+  <tr><th>Its old session was</th><th><code>listen</code> (or <code>pulse</code>) says</th><th>What happens next</th></tr>
+  <tr><td>Not reused</td><td><code>NOT_FOUND</code> (<code>connected = false</code>)</td><td>It calls <code>refresh</code> and gets its new sessions.</td></tr>
+  <tr><td>Reused for the same partition</td><td>Messages as usual (<code>connected = true</code>)</td><td>Nothing changes for it (billing-1's p1 above).</td></tr>
+  <tr><td>Reused for a different partition</td><td>Messages as usual (<code>connected = true</code>)</td><td><code>listen</code> quietly serves the new partition. Its next <code>ack</code> names the old partition, gets <code>connected = false</code>, and it refreshes.</td></tr>
+</table></div>
+<div class="warn"><p>The third case is why a client must always map partition → session from the latest assignment, and never assume a session id belongs to one partition forever.</p></div>
+
+<h3>Consequences worth knowing</h3>
+<ul>
+  <li><strong>More instances than partitions</strong> leaves some with no assignment. They hold no session and must join again later to get work.</li>
+  <li><strong>The 300-second floor</strong> means a shorter <code>timeout</code> is ignored, and a crashed instance keeps its partitions until something rebalances. Nobody reads those partitions in the meantime.</li>
+  <li><strong>A dead instance still counts</strong> in <code>instanceCount</code>, so the next <code>join</code> assigns it partitions again, under fresh sessions that no one uses. Only a <code>leave</code>, which empties the group, clears it out.</li>
+  <li><strong>Any member's <code>leave</code> pauses everyone</strong>, as step ③ shows. Closing one console Live tab is enough.</li>
+</ul>
+
+<h2 id="offsets">Offsets and delivery</h2>
+<p>Delivery is at-least-once: reading never moves the committed offset, so a message is sent again on every heartbeat until the consumer acknowledges it.</p>
+
+<h3>What one <code>listen</code> heartbeat reads</h3>
+<p><code>ConsumerService.fetchMessages</code> loads the group's committed offset for that partition from <code>consumer_metadata</code>, then runs, against the table in the tenant's schema:</p>
+<pre data-title="sql"><code><span class="k">SELECT</span> * <span class="k">FROM</span> orders_partition_0
+<span class="k">WHERE</span> msg_offset &gt; :committed_offset
+<span class="k">ORDER BY</span> msg_offset <span class="k">ASC</span>
+<span class="k">LIMIT</span> <span class="n">10</span>;</code></pre>
+
+<figure>
+<svg viewBox="0 0 860 280" role="img" aria-label="The read window starts after the committed offset and moves only when an ack lands">
+  <defs><marker id="a-win" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="ahead"/></marker></defs>
+  <text class="th" x="20" y="28">The read window moves only when an ack lands</text>
+
+  <text class="tb" x="20" y="78">before</text>
+  <g>
+    <rect class="good" x="100" y="56" width="36" height="34" rx="3"/><text class="tm mid" x="118" y="78">1</text>
+    <rect class="good" x="140" y="56" width="36" height="34" rx="3"/><text class="tm mid" x="158" y="78">2</text>
+    <rect class="good" x="180" y="56" width="36" height="34" rx="3"/><text class="tm mid" x="198" y="78">3</text>
+    <rect class="acc" x="220" y="56" width="36" height="34" rx="3"/><text class="tm mid" x="238" y="78">4</text>
+    <rect class="acc" x="260" y="56" width="36" height="34" rx="3"/><text class="tm mid" x="278" y="78">5</text>
+    <rect class="acc" x="300" y="56" width="36" height="34" rx="3"/><text class="tm mid" x="318" y="78">6</text>
+    <rect class="acc" x="340" y="56" width="36" height="34" rx="3"/><text class="tm mid" x="358" y="78">7</text>
+    <rect class="acc" x="380" y="56" width="36" height="34" rx="3"/><text class="tm mid" x="398" y="78">8</text>
+    <rect class="acc" x="420" y="56" width="36" height="34" rx="3"/><text class="tm mid" x="438" y="78">9</text>
+    <rect class="acc" x="460" y="56" width="36" height="34" rx="3"/><text class="tm mid" x="478" y="78">10</text>
+    <rect class="acc" x="500" y="56" width="36" height="34" rx="3"/><text class="tm mid" x="518" y="78">11</text>
+    <rect class="acc" x="540" y="56" width="36" height="34" rx="3"/><text class="tm mid" x="558" y="78">12</text>
+    <rect class="acc" x="580" y="56" width="36" height="34" rx="3"/><text class="tm mid" x="598" y="78">13</text>
+    <rect class="cell" x="620" y="56" width="36" height="34" rx="3"/><text class="tm mid" x="638" y="78">14</text>
+    <rect class="cell" x="660" y="56" width="36" height="34" rx="3"/><text class="tm mid" x="678" y="78">15</text>
+    <rect class="cell" x="700" y="56" width="36" height="34" rx="3"/><text class="tm mid" x="718" y="78">16</text>
+    <rect class="cell" x="740" y="56" width="36" height="34" rx="3"/><text class="tm mid" x="758" y="78">17</text>
+    <rect class="cell" x="780" y="56" width="36" height="34" rx="3"/><text class="tm mid" x="798" y="78">18</text>
+  </g>
+  <text class="ts" x="100" y="110">committed = 3</text>
+  <text class="ta" x="220" y="110">listen returns 4–13 (batch size 10), on every heartbeat until acked</text>
+
+  <path class="aline" d="M338 120V150" marker-end="url(#a-win)"/>
+  <text class="ta" x="348" y="142">ack(offset 7)</text>
+
+  <text class="tb" x="20" y="186">after</text>
+  <g>
+    <rect class="good" x="100" y="164" width="36" height="34" rx="3"/><text class="tm mid" x="118" y="186">1</text>
+    <rect class="good" x="140" y="164" width="36" height="34" rx="3"/><text class="tm mid" x="158" y="186">2</text>
+    <rect class="good" x="180" y="164" width="36" height="34" rx="3"/><text class="tm mid" x="198" y="186">3</text>
+    <rect class="good" x="220" y="164" width="36" height="34" rx="3"/><text class="tm mid" x="238" y="186">4</text>
+    <rect class="good" x="260" y="164" width="36" height="34" rx="3"/><text class="tm mid" x="278" y="186">5</text>
+    <rect class="good" x="300" y="164" width="36" height="34" rx="3"/><text class="tm mid" x="318" y="186">6</text>
+    <rect class="good" x="340" y="164" width="36" height="34" rx="3"/><text class="tm mid" x="358" y="186">7</text>
+    <rect class="acc" x="380" y="164" width="36" height="34" rx="3"/><text class="tm mid" x="398" y="186">8</text>
+    <rect class="acc" x="420" y="164" width="36" height="34" rx="3"/><text class="tm mid" x="438" y="186">9</text>
+    <rect class="acc" x="460" y="164" width="36" height="34" rx="3"/><text class="tm mid" x="478" y="186">10</text>
+    <rect class="acc" x="500" y="164" width="36" height="34" rx="3"/><text class="tm mid" x="518" y="186">11</text>
+    <rect class="acc" x="540" y="164" width="36" height="34" rx="3"/><text class="tm mid" x="558" y="186">12</text>
+    <rect class="acc" x="580" y="164" width="36" height="34" rx="3"/><text class="tm mid" x="598" y="186">13</text>
+    <rect class="acc" x="620" y="164" width="36" height="34" rx="3"/><text class="tm mid" x="638" y="186">14</text>
+    <rect class="acc" x="660" y="164" width="36" height="34" rx="3"/><text class="tm mid" x="678" y="186">15</text>
+    <rect class="acc" x="700" y="164" width="36" height="34" rx="3"/><text class="tm mid" x="718" y="186">16</text>
+    <rect class="acc" x="740" y="164" width="36" height="34" rx="3"/><text class="tm mid" x="758" y="186">17</text>
+    <rect class="cell" x="780" y="164" width="36" height="34" rx="3"/><text class="tm mid" x="798" y="186">18</text>
+  </g>
+  <text class="ts" x="100" y="218">committed = 7</text>
+  <text class="ta" x="380" y="218">next listen returns 8–17: 8 to 13 arrive a second time</text>
+
+  <rect class="good" x="100" y="242" width="18" height="14" rx="3"/><text class="ts" x="126" y="254">committed</text>
+  <rect class="acc" x="220" y="242" width="18" height="14" rx="3"/><text class="ts" x="246" y="254">in the next read</text>
+  <rect class="cell" x="360" y="242" width="18" height="14" rx="3"/><text class="ts" x="386" y="254">not read yet</text>
+</svg>
+<figcaption><b>Ack the highest offset you have finished.</b> Acking 7 after receiving 4–13 means 8–13 come back; a client that remembers what it handled (like the Java client's <code>done</code> map) skips them.</figcaption>
+</figure>
+
+<ul>
+  <li><strong>The committed offset comes from the database on every read</strong>, not from the session. Two instances that somehow read the same partition see the same batch.</li>
+  <li><strong>A new group starts at offset 0</strong>, and partition offsets start at 1, so its first read returns the first message.</li>
+  <li><strong>Gaps in <code>msg_offset</code> are harmless</strong> because the query asks for "greater than", not "next".</li>
+  <li><strong>Throughput per partition is capped by the poll interval and the batch size</strong>: at most <code>batch_size</code> messages per heartbeat (10 by default, 100 at most). A consumer that joined with a batch size of 100 and heartbeats every second reads at most 100 messages per second from each partition. The batch size is fixed for an instance's sessions until it joins again; other instances joining do not change it, and <code>refresh</code> ignores it.</li>
+</ul>
+
+<h3>What an <code>ack</code> commits</h3>
+<p>When the ack's partition matches the session's, the broker sets the session's <code>offset</code> to max(current, acked) and writes it to <code>consumer_metadata.partition_offset</code>, with <code>leader_broker</code> = the session id. Offsets never move backwards, so a late or repeated ack is harmless.</p>
+<div class="bug"><p>When the ack names another partition (the session was moved by a rebalance), <code>verifyAndUpdatePartition</code> writes to the named partition if its <code>leader_broker</code> is still this session. But it writes the session's in-memory offset, which belongs to the session's <em>new</em> partition. That can push the old partition forward and skip messages, or hold it back. See <a href="known-issues.html#ack-offset">Known issues</a>.</p></div>
+
+<h3>Redelivery in practice</h3>
+<div class="table-scroll"><table>
+  <tr><th>The consumer</th><th>Its next heartbeat returns</th></tr>
+  <tr><td>Acks offset 7 after reading 1–10</td><td>8–10, then newer messages</td></tr>
+  <tr><td>Never acks</td><td>The same batch, every time</td></tr>
+  <tr><td>Crashes before acking</td><td>The next owner of the partition gets the same messages after a rebalance</td></tr>
+  <tr><td>Acks past the end (offset 99 of 10)</td><td>Nothing until offset 100 exists</td></tr>
+</table></div>
+<p>The metrics make "never acks" visible. After the walkthrough above, where nobody acked, the broker had delivered the 4 messages 66 times:</p>
+<pre data-title="curl localhost:8080/actuator/prometheus | grep ^streamgres"><code><span class="out">streamgres_messages_delivered_total{consumer_group="billing",topic="orders",user="ADMIN"} 66.0
+streamgres_messages_ingested_total{topic="orders",user="ADMIN"} 4.0</span></code></pre>
+<p>The console can also move a committed offset by hand; see <a href="platform.html#reset">offset reset</a>.</p>
+
+<h2 id="simulation">Simulation: a client and the broker</h2>
+<p>Step through what goes over the wire and what each side holds afterwards. Group <code>billing</code> consumes topic <code>orders</code>, whose three partitions hold 4, 2 and 3 messages. Pick a scenario, then step through it with the arrows or press play. Click any step in the list to jump to it. Values that change are highlighted.</p>
+<figure>
+<div class="sim" id="sim"><noscript><p>The simulation needs JavaScript. The same flows are described in <a href="#loop">A consumer's loop</a> and <a href="#rebalancing">Rebalancing</a>.</p></noscript></div>
+<figcaption><b>Blue is a call, green a reply, red an error, and amber work done on one side.</b> The broker's sessions show the time since their last heartbeat; a session expires 300 s after it. Times are simulated: each step advances the clock by what it would take, so the long waits happen at once.</figcaption>
+</figure>
+
+<div class="pager">
+  <a href="producing.html"><small>Previous</small>← Producing</a>
+  <a class="next" href="platform.html"><small>Next</small>Console and live consumer →</a>
+</div>
+</main>
+<nav class="toc" aria-label="On this page" hidden></nav>
+</div>
+</body>
+</html>

@@ -17,6 +17,8 @@ Streamgres provides:
 
 > Built for simplicity: no client libraries and no heavy configuration. Plug in and stream.
 
+📖 **How it works inside:** the illustrated [documentation](docs/index.html) covers storage, producing, gRPC sessions and rebalancing, the console API, operations and known issues. Open `docs/index.html` in a browser.
+
 ---
 
 ## Contents
@@ -47,11 +49,11 @@ cd streamgres
 docker compose up --build -d
 ```
 
-Wait until TimescaleDB and the broker are healthy (`docker ps`), then open the console at **http://localhost:3001**.
+Wait until TimescaleDB and the broker are healthy (`docker ps`), then open **http://localhost:3001**. The home page there leads to the console at **http://localhost:3001/console**.
 
 | Service | URL | Purpose |
 |---|---|---|
-| **Web console** | http://localhost:3001 | Create topics, produce, consume, monitor |
+| **Web console** | http://localhost:3001/console (home page at `/`) | Create topics, produce, consume, monitor |
 | Broker REST API | http://localhost:8080 | Topic, consumer group and ingestion API |
 | Broker gRPC | `localhost:9090` | Consumer streaming |
 | TimescaleDB | `localhost:5432` | Metadata, partitions and offsets (`postgres` / `password`) |
@@ -59,7 +61,7 @@ Wait until TimescaleDB and the broker are healthy (`docker ps`), then open the c
 | Prometheus | http://localhost:9091 | Metrics scraped from the broker |
 | Grafana | http://localhost:3000 | Dashboards (default login `admin` / `admin`) |
 
-A user called **`ADMIN`** is created when the database is first initialised.
+A tenant called **`ADMIN`** is created when the database is first initialised. Sign in to the console as `ADMIN` with password **`admin123`** (set by `ADMIN_PASSWORD` in `docker-compose.yml`), or use **Create tenant** on the sign-in page to register your own.
 
 ### Stop and clean up
 
@@ -72,7 +74,7 @@ docker compose down -v   # stop and delete all data
 
 # 🖥️ Web console
 
-The console (`ui/`) is a React app served by nginx. It talks to the broker through `/api`, so no CORS setup is needed.
+The console (`ui/`) is a React app served by nginx. It talks to the broker through `/api`, so no CORS setup is needed. It serves a home page at `/` that introduces Streamgres and links to the console at `/console`, and the documentation at `/docs/`. Old console addresses such as `/topics/orders` redirect to `/console/topics/orders`.
 
 | Page | What you can do |
 |---|---|
@@ -86,7 +88,7 @@ The console (`ui/`) is a React app served by nginx. It talks to the broker throu
 | **Consumer groups** | Every group with state, members, lag per partition, partition owners and heartbeats. **Reset offsets** to earliest, latest or a given offset. Live session table |
 | **Live consumer** | Join a consumer group from the browser and watch messages arrive, with auto-ack or manual per-message ack. Open a second tab to watch the partitions rebalance |
 
-Everywhere: a user switcher, auto-refresh (2s, 5s, 15s or off), light and dark themes, broker health, and **Show curl** on forms to copy the equivalent API call.
+Everywhere: sign-in (or create a tenant), an **Account** page to generate the producer client secret, auto-refresh (2s, 5s, 15s or off), light and dark themes, broker health, and **Show curl** on forms to copy the equivalent API call.
 
 ---
 
@@ -94,7 +96,7 @@ Everywhere: a user switcher, auto-refresh (2s, 5s, 15s or off), light and dark t
 
 ![Architecture](streamgres.drawio.png)
 
-**Topics and partitions.** Creating topic `orders` with 3 partitions creates three hypertables: `orders_partition_0`, `orders_partition_1` and `orders_partition_2`. Each row is one message (`msg_offset`, `timestamp`, `msg_key`, `msg_value`, `msg_headers`). `msg_offset` is a `BIGSERIAL`, so offsets in a partition start at 1 and only grow. Retention is applied by dropping TimescaleDB chunks older than `retentionHours`.
+**Topics and partitions.** Creating topic `orders` with 3 partitions creates three hypertables: `orders_partition_0`, `orders_partition_1` and `orders_partition_2`, in a schema of the tenant's own (`t_` + the tenant's user id without dashes). Different tenants can use the same topic name. Tables created by older brokers in `public` are moved into their tenant's schema when the broker starts. Each row is one message (`msg_offset`, `timestamp`, `msg_key`, `msg_value`, `msg_headers`). `msg_offset` is a `BIGSERIAL`, so offsets in a partition start at 1 and only grow. Retention is applied by dropping TimescaleDB chunks older than `retentionHours`.
 
 **Producing.** `POST /user/{user}/ingest/{topic}` hashes each message key (SHA-256) to choose its partition, so messages with the same key always land in the same partition, in order. Messages without a key go to a random partition. A batch is written in one transaction.
 
@@ -106,7 +108,33 @@ Everywhere: a user switcher, auto-refresh (2s, 5s, 15s or off), light and dark t
 
 # 📚 REST API
 
-Base URL: `http://localhost:8080`. Replace `{user}` with your user (for example `ADMIN`). Topic names may contain letters, numbers and underscores.
+Base URL: `http://localhost:8080`. Replace `{user}` with your tenant id (for example `ADMIN`). Topic names may contain letters, numbers and underscores.
+
+## Authentication
+
+Every `/user/{user}/**` endpoint needs credentials for that same tenant: `401` without them, `403` for another tenant.
+
+| Who | Credential | Accepted on |
+|---|---|---|
+| Console and API users | Session from `/auth/login`: the `sg_session` HttpOnly cookie, or `Authorization: Bearer <token>` | Every `/user/{user}/**` endpoint, `/tenants`, `/auth/me`, `/auth/client-secret` |
+| Producers | `X-Client-Secret: <secret>` | `/user/{user}/ingest/{topic}` and `/user/{user}/test` |
+| Producers with an RSA key | Signed request (`X-Tenant-Id`, `X-Timestamp`, `X-Signature`) | `/user/{user}/test` (requests without a body) |
+| gRPC consumers | `x-client-secret: <secret>` call metadata (the same secret) | Every `ConsumerStreamingService` call on port 9090. See [gRPC authentication](#grpc-authentication) |
+
+| Method | Endpoint | Description |
+|---|---|---|
+| `POST` | `/auth/register` | `{"tenantId", "password", "publicKeyPem"?}`. Creates the tenant, signs it in and returns its first `clientSecret` (shown once) |
+| `POST` | `/auth/login` | `{"tenantId", "password"}`. Sets the session cookie and returns `token` |
+| `POST` | `/auth/logout` | Clears the session cookie |
+| `GET` | `/auth/me` | The signed-in tenant |
+| `POST` | `/auth/client-secret` | Generates a new client secret. The old one stops working at once |
+
+```bash
+export STREAMGRES_TOKEN=$(curl -s -X POST http://localhost:8080/auth/login \
+  -H 'Content-Type: application/json' -d '{"tenantId": "ADMIN", "password": "admin123"}' | jq -r .token)
+```
+
+Passwords are stored as BCrypt hashes, and client secrets as SHA-256 hashes. Sessions last `AUTH_SESSION_HOURS` (default 12) and are signed with `AUTH_JWT_SECRET`. If that is unset, the broker picks a random key on each start, which signs everyone out on restart. The console's **Account** page generates and regenerates the client secret. The seeded `ADMIN` tenant has none until you generate one there. Producers and gRPC consumers share the one secret, so regenerating it means updating both.
 
 The full OpenAPI 3 spec is served by the broker at [`/v3/api-docs`](http://localhost:8080/v3/api-docs) (YAML: [`/v3/api-docs.yaml`](http://localhost:8080/v3/api-docs.yaml)), with an interactive Swagger UI at [`/swagger-ui.html`](http://localhost:8080/swagger-ui.html). A snapshot is checked in at [`broker/openapi.yaml`](broker/openapi.yaml).
 
@@ -121,6 +149,7 @@ The full OpenAPI 3 spec is served by the broker at [`/v3/api-docs`](http://local
 
 ```bash
 curl -X POST http://localhost:8080/user/ADMIN/topic/orders \
+  -H "Authorization: Bearer $STREAMGRES_TOKEN" \
   -H 'Content-Type: application/json' \
   -d '{
         "partitions": 3,
@@ -154,10 +183,11 @@ curl -X POST http://localhost:8080/user/ADMIN/topic/orders \
 
 ## Ingestion
 
-**POST** `/user/{user}/ingest/{topic}` takes a JSON array and returns `202 Accepted`.
+**POST** `/user/{user}/ingest/{topic}` takes a JSON array and returns `202 Accepted`. Authenticate with the tenant's client secret.
 
 ```bash
 curl -X POST http://localhost:8080/user/ADMIN/ingest/orders \
+  -H "X-Client-Secret: $STREAMGRES_CLIENT_SECRET" \
   -H 'Content-Type: application/json' \
   -d '[
         { "messageKey": "order-1", "message": "{\"status\":\"created\"}", "headers": { "source": "web" } },
@@ -175,11 +205,11 @@ curl -X POST http://localhost:8080/user/ADMIN/ingest/orders \
 
 ## Console API
 
-The web console uses these endpoints, and you can call them directly. All of them are read-only except the offset reset and the live consumer.
+The web console uses these endpoints, and you can call them directly with a session. All of them are read-only except the offset reset and the live consumer.
 
 | Method | Endpoint | Description |
 |---|---|---|
-| `GET` | `/tenants` | List users |
+| `GET` | `/tenants` | List tenants (any signed-in tenant) |
 | `GET` | `/user/{user}/overview` | Totals and a summary of every topic |
 | `GET` | `/user/{user}/sessions` | Live partition assignments held by the broker |
 | `GET` | `/user/{user}/topic/{topic}/stats` | Earliest and latest offset, message count, size and last write for each partition |
@@ -195,7 +225,7 @@ The web console uses these endpoints, and you can call them directly. All of the
 Try a live consumer from a terminal:
 
 ```bash
-curl -N 'http://localhost:8080/user/ADMIN/topic/orders/consumer/default/live?instanceId=cli-1'
+curl -N -H "Authorization: Bearer $STREAMGRES_TOKEN" 'http://localhost:8080/user/ADMIN/topic/orders/consumer/default/live?instanceId=cli-1'
 ```
 
 ---
@@ -208,16 +238,40 @@ The broker serves `ConsumerStreamingService` on port **9090**. The definition is
 |---|---|---|
 | `join(RpcConsumerMetadata)` | server stream | Join a group. Returns one `PartitionAssignmentMetadata` (partition + `session`) for each partition assigned to this instance |
 | `refresh(RpcConsumerMetadata)` | server stream | Get the current assignments again, for example after a rebalance |
-| `listen(stream Heartbeat)` | bidirectional | Send `{session}` and receive up to 10 messages after the committed offset |
+| `listen(stream Heartbeat)` | bidirectional | Send `{session}` and receive up to `batch_size` messages (set on `join`) after the committed offset |
 | `ack(stream Acknowledgement)` | bidirectional | Commit `{session, partition, offset}` |
 | `pulse(Heartbeat)` | unary | Keep a session alive. `connected: false` means rejoin |
 | `leave(RpcConsumerMetadata)` | unary | Leave the group (this resets the group, and the other members rejoin) |
 
-`RpcConsumerMetadata` is `{ user, topic, consumer_group, instance_id, timeout }`, where `timeout` is the heartbeat timeout in seconds (minimum 300).
+`RpcConsumerMetadata` is `{ user, topic, consumer_group, instance_id, timeout, batch_size }`, where `timeout` is the heartbeat timeout in seconds (minimum 300) and `batch_size` is the most messages one `listen` heartbeat returns for this instance: 1 to 100, or 0/unset for 10. It is read on `join` only; a value outside 0–100 is refused with `INVALID_ARGUMENT`.
+
+### gRPC authentication
+
+Send the tenant's client secret (the one producers use) as `x-client-secret` metadata on every call:
+
+```bash
+grpcurl -plaintext -import-path broker/src/main/proto -proto streamgres.proto \
+  -H "x-client-secret: $STREAMGRES_CLIENT_SECRET" \
+  -d '{"user":"ADMIN","topic":"orders","consumer_group":"billing","instance_id":"worker-a","timeout":300}' \
+  localhost:9090 ConsumerStreamingService/join
+```
+
+* The secret is checked once per call, which for the `listen` and `ack` streams means once per stream, not per message. Lookups are cached in memory, so it adds no database work.
+* `join`, `refresh` and `leave` must name the secret's tenant in `user`, or they fail with `PERMISSION_DENIED`. `listen`, `ack` and `pulse` treat another tenant's session as unknown (no messages, `connected: false`).
+* A wrong secret always fails with `UNAUTHENTICATED`. Regenerating the secret rejects the old one for new calls at once; streams that are already open continue until they reconnect.
+
+A call **without** a secret depends on `GRPC_AUTH_REQUIRED` (`streamgres.auth.grpc-required`):
+
+| Value | Call without a secret |
+|---|---|
+| `true` (default) | Rejected with `UNAUTHENTICATED` |
+| `false` | Allowed (warn mode). The broker logs a warning per method at most once a minute, with the caller's address, and counts it in `streamgres_grpc_auth_total{result="missing-allowed"}` |
+
+The console's live consumer runs inside the broker as the signed-in tenant and works in both modes.
 
 **Consumer loop:** `join` → for each session, `listen` → process → `ack` the last offset → repeat. If `pulse` or `ack` returns `connected: false`, call `refresh` (or `join` again).
 
-To try it in Postman, create a gRPC request to `localhost:9090` and import the `.proto` file:
+To try it in Postman, create a gRPC request to `localhost:9090`, import the `.proto` file and add `x-client-secret` under **Metadata**:
 
 ![gRPC request in Postman](grpc_request.png)
 
@@ -235,8 +289,31 @@ Besides the standard JVM, HTTP and database pool metrics, Streamgres publishes:
 |---|---|---|
 | `streamgres_messages_ingested_total` | `user`, `topic` | Messages written to partitions |
 | `streamgres_messages_delivered_total` | `user`, `topic`, `consumer_group` | Messages sent to consumers (gRPC and live) |
+| `streamgres_grpc_auth_total` | `method`, `result` (`ok`, `invalid`, `missing-allowed`, `missing-rejected`) | gRPC consumer calls by client-secret check. `ok` means the secret was valid, even if the call was then denied for naming another tenant |
+| `streamgres_consumer_lag_messages` | `user`, `topic`, `consumer_group`, `partition` | Messages a group has not acknowledged on a partition |
+| `streamgres_consumer_group_lag_messages` | `user`, `topic`, `consumer_group` | The same, summed over the group's partitions |
+| `streamgres_consumer_group_members` | `user`, `topic`, `consumer_group` | Live instances holding the group's partitions |
+| `streamgres_consumer_group_rebalancing` | `user`, `topic`, `consumer_group` | 1 while the group rebalances, else 0 |
+| `streamgres_topic_messages`, `streamgres_topic_size_bytes`, `streamgres_topic_partitions` | `user`, `topic` | Messages stored, on-disk size and partition count |
+| `streamgres_sessions_live` | `user` | Partition assignments with a recent heartbeat |
 
-In Grafana, add a Prometheus data source pointing at `http://prometheus:9090`, then chart, for example, `rate(streamgres_messages_ingested_total[1m])`.
+The gauges (lag, members, sizes, sessions) are recomputed by the broker every 15 seconds (`METRICS_REFRESH_SECONDS`), so scrapes never query the database. They show the same numbers as the console.
+
+### Grafana dashboards
+
+Grafana (http://localhost:3000, default login `admin` / `admin`) starts with the Prometheus data source and five dashboards in a **Streamgres** folder. **Overview** is the home page:
+
+| Dashboard | Answers |
+|---|---|
+| Overview | Is the broker up, and are messages flowing? Headline numbers, in vs out, lag, latency, memory |
+| Throughput | Messages and requests by tenant, topic and group; ingest and gRPC latency; failed calls |
+| Consumer lag | Are groups keeping up? Lag per group and partition, lag trend, members, rebalancing |
+| Security | gRPC client-secret checks (for moving from warn mode to required), rejected calls, sign-ins |
+| Broker runtime | CPU, heap, GC, threads, database pools, executors, logged warnings and errors |
+
+Everything is configured from files in `grafana/`: `provisioning/` holds the data source and the dashboard loader, `dashboards/` holds one JSON file per dashboard. Dashboards loaded from files cannot be saved from Grafana: to change one, edit it in Grafana, use **Export → JSON**, and replace its file. Grafana picks up file changes within 30 seconds.
+
+Prometheus history (kept for 30 days) and Grafana's own data (users, preferences, dashboards made by hand) live in the `prometheus_data` and `grafana_data` volumes, so they survive rebuilds. `docker compose down -v` deletes them.
 
 The database itself can be browsed with pgweb at http://localhost:8081:
 
@@ -275,6 +352,7 @@ streamgres/
 ├── ui/                React + Vite console, served by nginx
 ├── timescaledb/       database bootstrap (init.sql)
 ├── prometheus/        scrape config
+├── grafana/           data source, dashboard loader and dashboards (JSON)
 └── docker-compose.yml
 ```
 
@@ -285,7 +363,9 @@ streamgres/
 * **Single broker.** Group membership and sessions are held in memory, so a broker restart drops them. Clients must rejoin, but committed offsets are kept.
 * **Priority and distinct topic types** exist in the code but are disabled. Only `classic` topics can be created.
 * **Partition count is fixed** at creation, because changing it would remap keys to different partitions.
-* **Request signing** (`X-Tenant-Id`, `X-Timestamp`, `X-Signature`, verified with each user's RSA public key) is implemented in `ClientAuthInterceptor` but only enabled for `/user/{user}/test`. All other endpoints are open, so don't expose the broker publicly.
+* **The actuator and OpenAPI endpoints are open**: they need no secret or session.
+* **No TLS**: REST (8080) and gRPC (9090) are plain text, so client secrets and session tokens cross the network unencrypted. Don't expose the broker publicly without a TLS-terminating proxy.
+* **Sessions are not revocable**: logging out clears the cookie, but a token copied earlier works until it expires. The session cookie is not marked `Secure` because the local setup is plain HTTP. There is no login rate limiting.
 * **Leaving a group resets it**: the remaining members get new sessions when they rejoin.
 * **`replicationFactor`** is stored but not used.
 

@@ -28,9 +28,34 @@ public class LivePartition {
     private String instanceId;
     /** Highest offset acknowledged through this session (seeded from the committed offset). */
     private Long offset;
-    /** Heartbeat timeout in seconds (at least 300); past {@code lastUpdated + timeout} the session is dropped on the next rebalance. */
+    /** Heartbeat timeout in seconds (at least 300); past {@code lastUpdated + timeout} the session is expired (see {@link #isExpired}). */
     private Long timeout;
+    /** Most messages one {@code listen} heartbeat returns for this session, as the owning instance set on join (1 to {@link #MAX_BATCH_SIZE}). */
+    private Integer batchSize;
     /** Time of the last pulse or matching ack, or of assignment. */
     private OffsetDateTime lastUpdated;
+
+    /** Timeout applied when none is set. */
+    public static final long DEFAULT_TIMEOUT_SECONDS = 300L;
+    /** Batch size applied when the instance set none (sent 0). */
+    public static final int DEFAULT_BATCH_SIZE = 10;
+    /** Largest batch size an instance may ask for on join. */
+    public static final int MAX_BATCH_SIZE = 100;
+
+    /** This session's batch size, or the default when none is set. */
+    public int batchSizeOrDefault() {
+        return batchSize != null && batchSize > 0 ? batchSize : DEFAULT_BATCH_SIZE;
+    }
+
+    /**
+     * Whether this session's heartbeat deadline ({@code lastUpdated + timeout}) has passed at {@code now}.
+     * The single definition of session liveness: an expired session is refused on use and reaped by
+     * {@link com.streamlite.broker.consumer.service.SessionReaper}; it can not be revived by a late pulse.
+     */
+    public boolean isExpired(OffsetDateTime now) {
+        if (lastUpdated == null) return true;
+        long t = timeout != null ? timeout : DEFAULT_TIMEOUT_SECONDS;
+        return !now.isBefore(lastUpdated.plusSeconds(t));
+    }
 
 }

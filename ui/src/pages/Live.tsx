@@ -4,9 +4,10 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '../lib/api'
 import { useApp } from '../lib/app'
 import { useOverview } from '../lib/hooks'
-import { dateTime, prettyJson } from '../lib/format'
+import { compact, dateTime, prettyJson } from '../lib/format'
 import { Card, Empty, LagBadge, StatTile, StateBadge } from '../components/ui'
 import { IconCheck, IconPause, IconPlay, IconStop } from '../components/icons'
+import { Select } from '../components/Select'
 
 interface LiveMessage {
   partition: number
@@ -52,6 +53,8 @@ export default function LivePage() {
   const [received, setReceived] = useState(0)
   const [acked, setAcked] = useState(0)
   const source = useRef<EventSource | null>(null)
+  /** Instance id and user the open stream was started with (the input may change after a restart). */
+  const streamOwner = useRef<{ user: string; instanceId: string } | null>(null)
   const buffer = useRef<LiveMessage[]>([])
   const pausedRef = useRef(paused)
   pausedRef.current = paused
@@ -65,17 +68,19 @@ export default function LivePage() {
   }, [])
 
   const stop = useCallback(async (silent?: boolean) => {
+    const owner = streamOwner.current ?? { user, instanceId }
     source.current?.close()
     source.current = null
+    streamOwner.current = null
     setRunning(false)
     setState('LEFT')
     setAssignment([])
-    try { await api.liveStop(user, instanceId) } catch { /* already gone */ }
+    try { await api.liveStop(owner.user, owner.instanceId) } catch { /* already gone */ }
     if (!silent) toast('info', 'Consumer stopped', 'It left the group; other members rebalance')
     qc.invalidateQueries({ queryKey: ['groups'] })
   }, [user, instanceId, toast, qc])
 
-  const start = () => {
+  const start = (id: string) => {
     if (!topic || !group) return
     setFeed([])
     setReceived(0)
@@ -83,8 +88,9 @@ export default function LivePage() {
     setStateNote('')
     setState('JOINING')
     setRunning(true)
-    const es = new EventSource(api.liveUrl(user, topic, group, { instanceId, autoAck, pollMs }))
+    const es = new EventSource(api.liveUrl(user, topic, group, { instanceId: id, autoAck, pollMs }))
     source.current = es
+    streamOwner.current = { user, instanceId: id }
 
     es.addEventListener('status', (e) => {
       const d = JSON.parse((e as MessageEvent).data)
@@ -126,7 +132,14 @@ export default function LivePage() {
   }
 
   // Leave the group when navigating away
-  useEffect(() => () => { if (source.current) { source.current.close(); api.liveStop(user, instanceId).catch(() => {}) } }, [user, instanceId])
+  // Leave the group when navigating away. Runs on unmount only: changing the instance id input (or
+  // generating a new one on restart) must not close the stream that was just opened.
+  useEffect(() => () => {
+    const owner = streamOwner.current
+    source.current?.close()
+    source.current = null
+    if (owner) api.liveStop(owner.user, owner.instanceId).catch(() => {})
+  }, [])
   useEffect(() => { if (!paused) flush() }, [paused, flush])
 
   const ack = async (m: LiveMessage) => {
@@ -167,32 +180,47 @@ export default function LivePage() {
         <div className="stack">
           <Card title="Consumer" actions={<StateBadge state={running ? state : state === 'ERROR' ? 'ERROR' : 'IDLE'} />}>
             <div className="form-grid">
-              <label className="field">
-                <span>Topic</span>
-                <select value={topic} disabled={running} onChange={(e) => setParams({ topic: e.target.value })}>
-                  {topics.map((t) => <option key={t.name}>{t.name}</option>)}
-                </select>
-              </label>
-              <label className="field">
-                <span>Consumer group</span>
-                <select value={group} disabled={running || !groups.length} onChange={(e) => setParams({ topic, group: e.target.value })}>
-                  {groups.length ? groups.map((g) => <option key={g.name}>{g.name}</option>) : <option>No groups on this topic</option>}
-                </select>
+              <div className="field">
+                <span id="live-topic-label">Topic</span>
+                <Select labelledBy="live-topic-label" value={topic} disabled={running} onChange={(v) => setParams({ topic: v })}
+                  options={topics.map((t) => ({
+                    value: t.name,
+                    label: t.name,
+                    meta: `${t.partitions} partition${t.partitions === 1 ? '' : 's'} · ${compact(t.messages)} messages`,
+                    aside: <span className="faint small">{t.consumerGroups} group{t.consumerGroups === 1 ? '' : 's'}</span>,
+                  }))} />
+              </div>
+              <div className="field">
+                <span id="live-group-label">Consumer group</span>
+                <Select labelledBy="live-group-label" value={group || undefined} disabled={running || groupsQ.isLoading}
+                  placeholder={groupsQ.isLoading ? 'Loading groups…' : 'No groups on this topic'}
+                  onChange={(v) => setParams({ topic, group: v })}
+                  options={groups.map((g) => ({
+                    value: g.name,
+                    label: g.name,
+                    meta: `${g.members} live member${g.members === 1 ? '' : 's'} · ${g.totalLag ? `${g.totalLag.toLocaleString()} behind` : 'caught up'}`,
+                    aside: <StateBadge state={g.state} />,
+                  }))}
+                  empty={`No consumer groups on ${topic} yet.`}
+                  footer={topic && <Link to={`/topics/${topic}?tab=consumers`}>+ Create a group on {topic}</Link>} />
                 {!groupsQ.isLoading && !groups.length && topic && (
                   <span className="hint"><Link to={`/topics/${topic}?tab=consumers`}>Create a group</Link> first.</span>
                 )}
-              </label>
+              </div>
               <label className="field">
                 <span>Instance ID</span>
                 <input value={instanceId} disabled={running} onChange={(e) => setInstanceId(e.target.value)} />
                 <span className="hint">Each instance gets a share of the partitions.</span>
               </label>
-              <label className="field">
-                <span>Poll every</span>
-                <select value={pollMs} disabled={running} onChange={(e) => setPollMs(Number(e.target.value))}>
-                  <option value={250}>250 ms</option><option value={1000}>1 s</option><option value={3000}>3 s</option>
-                </select>
-              </label>
+              <div className="field">
+                <span id="live-poll-label">Poll every</span>
+                <Select labelledBy="live-poll-label" value={pollMs} disabled={running} onChange={setPollMs}
+                  options={[
+                    { value: 250, label: '250 ms', meta: 'Fastest; most requests' },
+                    { value: 1000, label: '1 s', meta: 'Balanced' },
+                    { value: 3000, label: '3 s', meta: 'Lightest on the broker' },
+                  ]} />
+              </div>
             </div>
             <div className="row wrap" style={{ marginTop: 16 }}>
               <label className="check">
@@ -206,7 +234,7 @@ export default function LivePage() {
               {running ? (
                 <button className="btn danger" onClick={() => stop()}><IconStop /> Stop and leave group</button>
               ) : (
-                <button className="btn primary" disabled={!topic || !group} onClick={() => { if (state === 'LEFT') setInstanceId(newInstanceId()); start() }}>
+                <button className="btn primary" disabled={!topic || !group} onClick={() => { const id = state === 'LEFT' ? newInstanceId() : instanceId; setInstanceId(id); start(id) }}>
                   <IconPlay /> Start consuming
                 </button>
               )}

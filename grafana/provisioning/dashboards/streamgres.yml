@@ -1,0 +1,14 @@
+# Loads every dashboard in grafana/dashboards (mounted at /var/lib/grafana/dashboards) into a
+# "Streamgres" folder. Files are the source of truth: edit a dashboard in Grafana, export its
+# JSON and replace the file. Changes to the files are picked up within 30 seconds.
+apiVersion: 1
+
+providers:
+  - name: streamgres
+    folder: Streamgres
+    type: file
+    disableDeletion: true
+    allowUiUpdates: false
+    updateIntervalSeconds: 30
+    options:
+      path: /var/lib/grafana/dashboards

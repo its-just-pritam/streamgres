@@ -16,13 +16,13 @@ import java.util.List;
 public class PriorityPartitionIngestion extends BasePartitionIngestion {
 
     /**
-     * Prepares one insert per message for {@code <topicName>_partition_<partition>}; nothing is
+     * Prepares one insert per message for {@code <tablePrefix>_partition_<partition>} (the prefix is the schema-qualified topic name); nothing is
      * written until {@link #ingest}.
      */
-    public PriorityPartitionIngestion(String topicName, Integer partition, List<PartitionMessageDto> partitionMessageDtoList) {
+    public PriorityPartitionIngestion(String tablePrefix, Integer partition, List<PartitionMessageDto> partitionMessageDtoList) {
 
         ingestionQueries = new ArrayList<>();
-        String partitionName = topicName + "_" + "partition" + "_" + partition;
+        String partitionName = tablePrefix + "_" + "partition" + "_" + partition;
 
         for(PartitionMessageDto partitionMessageDto: partitionMessageDtoList) {
 

@@ -50,7 +50,7 @@ public class TopicIngestionRequest {
 
         timestamp = Optional.ofNullable(timestamp).orElse(OffsetDateTime.now());
         if(StringUtils.isBlank(message))
-            throw new TopicIngestionException("Invalid message fo topic " + topicName);
+            throw new TopicIngestionException("Invalid message for topic " + topicName);
 
     }
 

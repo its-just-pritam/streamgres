@@ -28,9 +28,9 @@ public class DistinctPartitionReader extends BasePartitionReader {
      * @param offset last offset already consumed; also used to look up the timestamp lower bound
      * @param limit maximum number of messages to return
      */
-    public DistinctPartitionReader(String topicName, Integer partition, Long offset, Integer limit) {
+    public DistinctPartitionReader(String tablePrefix, Integer partition, Long offset, Integer limit) {
 
-        String partitionName = topicName + "_" + "partition" + "_" + partition;
+        String partitionName = tablePrefix + "_" + "partition" + "_" + partition;
         this.readerQuery = String.format("""
             WITH boundary_time AS (
                 SELECT timestamp AS ts

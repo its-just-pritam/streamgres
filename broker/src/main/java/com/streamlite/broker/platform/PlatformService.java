@@ -1,10 +1,11 @@
 package com.streamlite.broker.platform;
 
+import com.streamlite.broker.partition.PartitionTables;
 import com.streamlite.broker.consumer.dto.ConsumerState;
 import com.streamlite.broker.consumer.dto.session.LiveConsumerGroup;
 import com.streamlite.broker.consumer.dto.session.LivePartition;
 import com.streamlite.broker.consumer.dto.session.LiveTopic;
-import com.streamlite.broker.consumer.dto.session.LiveUser;
+import com.streamlite.broker.consumer.dto.session.LiveListener;
 import com.streamlite.broker.consumer.exception.ConsumerConflictException;
 import com.streamlite.broker.consumer.exception.ConsumerNotFoundException;
 import com.streamlite.broker.consumer.model.ConsumerMetadata;
@@ -16,8 +17,8 @@ import com.streamlite.broker.topic.exception.TopicNotFoundException;
 import com.streamlite.broker.topic.model.TopicMetadata;
 import com.streamlite.broker.topic.repository.TopicMetadataRepository;
 import com.streamlite.broker.user.exception.UserNotFoundException;
-import com.streamlite.broker.user.model.TopicUser;
-import com.streamlite.broker.user.repository.TopicUserRepository;
+import com.streamlite.broker.user.model.User;
+import com.streamlite.broker.user.repository.UserRepository;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -32,7 +33,6 @@ import java.sql.Timestamp;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.*;
-import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 import static com.streamlite.broker.consumer.ConsumerConnections.*;
@@ -42,7 +42,7 @@ import static com.streamlite.broker.consumer.ConsumerConnections.*;
  * consumer lag and the broker's in-memory session state.
  *
  * Offsets and message counts come from SQL on the per-partition tables
- * ({@code <topic>_partition_<n>}); committed offsets from {@code consumer_metadata}; liveness
+ * ({@code t_<user>.<topic>_partition_<n>}, see {@link PartitionTables}); committed offsets from {@code consumer_metadata}; liveness
  * from the static maps in {@link com.streamlite.broker.consumer.ConsumerConnections}, which
  * only reflect consumers connected to this broker instance. Results are computed on every
  * call, with no caching.
@@ -51,21 +51,20 @@ import static com.streamlite.broker.consumer.ConsumerConnections.*;
 @Service
 public class PlatformService {
 
-    private static final Pattern SAFE_NAME = Pattern.compile("[a-zA-Z0-9_]+");
     private static final int MAX_BROWSE_LIMIT = 500;
 
     private final JdbcTemplate datastoreTemplate;
-    private final TopicUserRepository topicUserRepository;
+    private final UserRepository userRepository;
     private final TopicMetadataRepository topicMetadataRepository;
     private final ConsumerMetadataRepository consumerMetadataRepository;
 
     public PlatformService(
             @Qualifier("datastoreTemplate") JdbcTemplate datastoreTemplate,
-            TopicUserRepository topicUserRepository,
+            UserRepository userRepository,
             TopicMetadataRepository topicMetadataRepository,
             ConsumerMetadataRepository consumerMetadataRepository) {
         this.datastoreTemplate = datastoreTemplate;
-        this.topicUserRepository = topicUserRepository;
+        this.userRepository = userRepository;
         this.topicMetadataRepository = topicMetadataRepository;
         this.consumerMetadataRepository = consumerMetadataRepository;
     }
@@ -74,34 +73,32 @@ public class PlatformService {
 
     /** All registered tenant ids, sorted. */
     public List<String> tenants() {
-        return topicUserRepository.findAll().stream()
-                .map(TopicUser::getTenantId)
+        return userRepository.findAll().stream()
+                .map(User::getTenantId)
                 .sorted()
                 .toList();
     }
 
     /** @throws UserNotFoundException if no user has this tenant id */
-    TopicUser user(String tenantId) {
-        return topicUserRepository.findByTenantId(tenantId)
+    User user(String tenantId) {
+        return userRepository.findByTenantId(tenantId)
                 .orElseThrow(() -> new UserNotFoundException("User " + tenantId + " not found!"));
     }
 
     /** @throws TopicNotFoundException if the user owns no topic with this name */
-    TopicMetadata topic(TopicUser user, String topicName) {
+    TopicMetadata topic(User user, String topicName) {
         return topicMetadataRepository.findByUserIdAndTopicName(user.getId(), topicName)
                 .orElseThrow(() -> new TopicNotFoundException("Topic " + topicName + " does not exist!"));
     }
 
     /**
-     * Name of a partition's table. The topic name is concatenated into SQL, so it must be
-     * alphanumeric/underscore only.
+     * Schema-qualified name of a partition's table in the owning tenant's schema
+     * ({@link PartitionTables}).
      *
-     * @throws TopicInvalidException if the name contains any other character
+     * @throws TopicInvalidException if the topic name has characters other than letters, digits and underscores
      */
-    private static String partitionTable(String topicName, int partition) {
-        if (!SAFE_NAME.matcher(topicName).matches())
-            throw new TopicInvalidException("Invalid topic name: " + topicName);
-        return topicName + "_partition_" + partition;
+    private static String partitionTable(TopicMetadata topic, int partition) {
+        return PartitionTables.table(topic.getUserId(), topic.getTopicName(), partition);
     }
 
     // ---------------------------------------------------------------- statistics
@@ -112,8 +109,8 @@ public class PlatformService {
      * table: the failure is logged and a stats row with {@code available = false} is returned.
      * An invalid topic name is also reported this way.
      */
-    PartitionStats partitionStats(String topicName, int partition, boolean withSize) {
-        String table = partitionTable(topicName, partition);
+    PartitionStats partitionStats(TopicMetadata topic, int partition, boolean withSize) {
+        String table = partitionTable(topic, partition);
         try {
             Map<String, Object> row = datastoreTemplate.queryForMap(
                     "SELECT min(msg_offset) AS earliest, max(msg_offset) AS latest, max(timestamp) AS latest_ts FROM " + table);
@@ -138,12 +135,12 @@ public class PlatformService {
     private List<PartitionStats> allPartitionStats(TopicMetadata topic, boolean withSize) {
         List<PartitionStats> stats = new ArrayList<>();
         for (int p = 0; p < topic.getPartitions(); p++)
-            stats.add(partitionStats(topic.getTopicName(), p, withSize));
+            stats.add(partitionStats(topic, p, withSize));
         return stats;
     }
 
     /** Combines a topic's metadata, the given partition stats and its consumer groups' lag and members. */
-    private TopicSummary summarize(String tenantId, TopicUser user, TopicMetadata topic, List<PartitionStats> stats) {
+    private TopicSummary summarize(String tenantId, User user, TopicMetadata topic, List<PartitionStats> stats) {
         long messages = stats.stream().mapToLong(PartitionStats::messages).sum();
         OffsetDateTime latestTs = stats.stream()
                 .map(PartitionStats::latestTimestamp)
@@ -178,7 +175,7 @@ public class PlatformService {
      * @throws UserNotFoundException if the tenant does not exist
      */
     public Overview overview(String tenantId) {
-        TopicUser user = user(tenantId);
+        User user = user(tenantId);
         List<TopicSummary> summaries = topicMetadataRepository.findByUserId(user.getId()).stream()
                 .sorted(Comparator.comparing(TopicMetadata::getTopicName))
                 .map(topic -> summarize(tenantId, user, topic, allPartitionStats(topic, false)))
@@ -204,7 +201,7 @@ public class PlatformService {
      * @throws TopicNotFoundException if the topic does not exist
      */
     public TopicStats topicStats(String tenantId, String topicName) {
-        TopicUser user = user(tenantId);
+        User user = user(tenantId);
         TopicMetadata topic = topic(user, topicName);
         List<PartitionStats> stats = allPartitionStats(topic, true);
         long size = stats.stream().map(PartitionStats::sizeBytes).filter(Objects::nonNull).mapToLong(Long::longValue).sum();
@@ -219,6 +216,42 @@ public class PlatformService {
         TopicMetadata topic = topic(user(tenantId), topicName);
         return new PartitionForKey(key, PartitionHashGenerator.getPartition(key, topic.getPartitions()));
     }
+
+    /**
+     * One topic's figures for the Prometheus gauges ({@link StreamMetricsCollector}): message count,
+     * on-disk size and every consumer group with its per-partition lag. Same numbers as the console.
+     */
+    public record TopicMetrics(String tenantId, String topic, int partitions, long messages, long sizeBytes,
+                               List<GroupStatus> groups) {}
+
+    /**
+     * {@link TopicMetrics} for every topic of every tenant, plus each tenant's live session count.
+     * Reads each partition table once (with sizes) and reuses those stats for lag. A topic that
+     * cannot be read is skipped and logged, so one bad table never hides the rest.
+     */
+    public MetricsSnapshot metricsSnapshot() {
+        List<TopicMetrics> topics = new ArrayList<>();
+        Map<String, Long> liveSessions = new TreeMap<>();
+        for (User user : userRepository.findAll()) {
+            String tenantId = user.getTenantId();
+            liveSessions.put(tenantId, sessions(tenantId).stream().filter(LiveSession::live).count());
+            for (TopicMetadata topic : topicMetadataRepository.findByUserId(user.getId())) {
+                try {
+                    List<PartitionStats> stats = allPartitionStats(topic, true);
+                    long messages = stats.stream().mapToLong(PartitionStats::messages).sum();
+                    long size = stats.stream().map(PartitionStats::sizeBytes).filter(Objects::nonNull).mapToLong(Long::longValue).sum();
+                    topics.add(new TopicMetrics(tenantId, topic.getTopicName(), topic.getPartitions(), messages, size,
+                            groups(tenantId, user, topic, stats)));
+                } catch (Exception e) {
+                    log.warn("Skipping metrics for topic {} of {}: {}", topic.getTopicName(), tenantId, e.getMessage());
+                }
+            }
+        }
+        return new MetricsSnapshot(topics, liveSessions);
+    }
+
+    /** Result of {@link #metricsSnapshot()}. */
+    public record MetricsSnapshot(List<TopicMetrics> topics, Map<String, Long> liveSessionsByTenant) {}
 
     // ---------------------------------------------------------------- message browsing
 
@@ -239,12 +272,12 @@ public class PlatformService {
         if (partition != null) {
             if (partition < 0 || partition >= topic.getPartitions())
                 throw new TopicInvalidException("Partition " + partition + " does not exist on topic " + topicName);
-            return new MessagePage(partition, readPartition(topicName, partition, from, capped));
+            return new MessagePage(partition, readPartition(topic, partition, from, capped));
         }
 
         List<BrowsedMessage> merged = new ArrayList<>();
         for (int p = 0; p < topic.getPartitions(); p++)
-            merged.addAll(readPartition(topicName, p, null, capped));
+            merged.addAll(readPartition(topic, p, null, capped));
 
         merged.sort(Comparator.comparing(BrowsedMessage::timestamp).reversed()
                 .thenComparing(Comparator.comparingLong(BrowsedMessage::offset).reversed()));
@@ -256,8 +289,8 @@ public class PlatformService {
      * {@code from} onwards, or the newest ones if {@code from} is {@code null}. Returns an empty
      * list (and logs) if the table cannot be read.
      */
-    private List<BrowsedMessage> readPartition(String topicName, int partition, Long from, int limit) {
-        String table = partitionTable(topicName, partition);
+    private List<BrowsedMessage> readPartition(TopicMetadata topic, int partition, Long from, int limit) {
+        String table = partitionTable(topic, partition);
         String columns = "msg_offset, timestamp, msg_key, msg_value, msg_headers::text AS headers, created_at";
         try {
             if (from != null) {
@@ -314,7 +347,7 @@ public class PlatformService {
      * @throws TopicNotFoundException if the topic does not exist
      */
     public List<GroupStatus> groups(String tenantId, String topicName) {
-        TopicUser user = user(tenantId);
+        User user = user(tenantId);
         TopicMetadata topic = topic(user, topicName);
         return groups(tenantId, user, topic, allPartitionStats(topic, false));
     }
@@ -337,12 +370,12 @@ public class PlatformService {
      * The state is REBALANCING if the broker says so, else ACTIVE with at least one live member,
      * else EMPTY.
      */
-    private List<GroupStatus> groups(String tenantId, TopicUser user, TopicMetadata topic, List<PartitionStats> stats) {
+    private List<GroupStatus> groups(String tenantId, User user, TopicMetadata topic, List<PartitionStats> stats) {
         Map<Integer, PartitionStats> statsByPartition = stats.stream()
                 .collect(Collectors.toMap(PartitionStats::partition, s -> s));
 
         Map<String, List<ConsumerMetadata>> byGroup = consumerMetadataRepository
-                .findByUserIdAndTopicId(user.getId(), topic.getId()).stream()
+                .findByTopicId(topic.getId()).stream()
                 .collect(Collectors.groupingBy(ConsumerMetadata::getName, TreeMap::new, Collectors.toList()));
 
         List<GroupStatus> result = new ArrayList<>();
@@ -403,15 +436,14 @@ public class PlatformService {
     private static boolean isLive(LivePartition lp, OffsetDateTime now) {
         return lp.getSession() != null
                 && activeSessions.containsKey(lp.getSession())
-                && lp.getLastUpdated() != null
-                && now.isBefore(lp.getLastUpdated().plusSeconds(Optional.ofNullable(lp.getTimeout()).orElse(300L)));
+                && !lp.isExpired(now);
     }
 
     /** Snapshot of the broker's in-memory assignments for a group, keyed by partition; empty if none. */
     private static Map<Integer, LivePartition> livePartitions(String tenantId, String topicName, String groupName) {
-        LiveUser liveUser = activeUsers.get(tenantId);
-        if (liveUser == null) return Map.of();
-        LiveTopic liveTopic = liveUser.getTopics().get(topicName);
+        LiveListener liveListener = activeListeners.get(tenantId);
+        if (liveListener == null) return Map.of();
+        LiveTopic liveTopic = liveListener.getTopics().get(topicName);
         if (liveTopic == null) return Map.of();
         LiveConsumerGroup group = liveTopic.getConsumerGroups().get(groupName);
         if (group == null) return Map.of();
@@ -434,7 +466,7 @@ public class PlatformService {
      * @throws TopicInvalidException     for an unknown position or a missing/negative offset
      */
     public GroupStatus resetOffsets(String tenantId, String topicName, String groupName, OffsetResetRequest request) {
-        TopicUser user = user(tenantId);
+        User user = user(tenantId);
         TopicMetadata topic = topic(user, topicName);
         GroupStatus current = group(tenantId, topicName, groupName);
         if (current.members() > 0)
@@ -443,14 +475,14 @@ public class PlatformService {
 
         String position = Optional.ofNullable(request.position()).orElse("earliest").toLowerCase(Locale.ROOT);
         List<ConsumerMetadata> rows = consumerMetadataRepository
-                .findByUserIdAndTopicIdAndName(user.getId(), topic.getId(), groupName).stream()
+                .findByTopicIdAndName(topic.getId(), groupName).stream()
                 .filter(cm -> request.partition() == null || Objects.equals(cm.getPartitionId(), request.partition()))
                 .toList();
         if (rows.isEmpty())
             throw new ConsumerNotFoundException("No partition " + request.partition() + " in consumer group " + groupName);
 
         for (ConsumerMetadata cm : rows) {
-            PartitionStats ps = partitionStats(topicName, cm.getPartitionId(), false);
+            PartitionStats ps = partitionStats(topic, cm.getPartitionId(), false);
             long target = switch (position) {
                 case "earliest" -> ps.earliestOffset() == null ? 0 : ps.earliestOffset() - 1;
                 case "latest" -> ps.latestOffset() == null ? cm.getPartitionOffset() : ps.latestOffset();
@@ -478,11 +510,11 @@ public class PlatformService {
      */
     public List<LiveSession> sessions(String tenantId) {
         OffsetDateTime now = OffsetDateTime.now();
-        LiveUser liveUser = activeUsers.get(tenantId);
-        if (liveUser == null) return List.of();
+        LiveListener liveListener = activeListeners.get(tenantId);
+        if (liveListener == null) return List.of();
 
         List<LiveSession> sessions = new ArrayList<>();
-        new HashMap<>(liveUser.getTopics()).forEach((topicName, liveTopic) ->
+        new HashMap<>(liveListener.getTopics()).forEach((topicName, liveTopic) ->
                 new HashMap<>(liveTopic.getConsumerGroups()).forEach((groupName, group) ->
                         new HashMap<>(group.getPartitions()).values().forEach(lp -> sessions.add(new LiveSession(
                                 topicName,

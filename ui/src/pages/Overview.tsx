@@ -5,7 +5,7 @@ import { api } from '../lib/api'
 import { useApp } from '../lib/app'
 import { useOverview } from '../lib/hooks'
 import { ago, compact } from '../lib/format'
-import { Card, Empty, ErrorNotice, LagBadge, Skeleton, StatTile, StateBadge } from '../components/ui'
+import { Card, Empty, ErrorNotice, LagBadge, Progress, Segments, Skeleton, StatTile, StateBadge } from '../components/ui'
 import { LineChart } from '../components/charts'
 import { IconPlus } from '../components/icons'
 
@@ -36,6 +36,12 @@ export default function OverviewPage() {
   }))
   const currentRate = rate.length ? rate[rate.length - 1].v : 0
   const o = overview.data
+  const topics = o?.topicSummaries ?? []
+  // Messages owed to consumer groups: each group must acknowledge every message of its topic
+  const owed = topics.reduce((a, t) => a + t.messages * t.consumerGroups, 0)
+  const lagOwed = topics.filter((t) => t.consumerGroups > 0).reduce((a, t) => a + t.totalLag, 0)
+  const liveCount = sessions.data?.filter((x) => x.live).length ?? 0
+  const sessionCount = sessions.data?.length ?? 0
 
   return (
     <>
@@ -50,19 +56,33 @@ export default function OverviewPage() {
 
       <ErrorNotice error={overview.error} />
 
-      <div className="tiles">
-        <StatTile label="Topics" value={o ? compact(o.topics) : '–'} />
-        <StatTile label="Partitions" value={o ? compact(o.partitions) : '–'} />
-        <StatTile label="Messages stored" value={o ? compact(o.messages) : '–'} />
-        <StatTile label="Consumer groups" value={o ? compact(o.consumerGroups) : '–'} />
-        <StatTile label="Live sessions" value={o ? compact(o.liveSessions) : '–'} note="partition assignments with a recent heartbeat" />
-        <StatTile label="Total consumer lag" value={o ? compact(o.totalLag) : '–'} note="messages not yet acknowledged" />
+      <div className="tiles three">
+        <StatTile label="Topics" value={o ? compact(o.topics) : '–'} info="Named streams you publish messages to and consume from"
+          visual={o ? (() => {
+            const consumed = topics.filter((t) => t.consumerGroups > 0).length
+            return <Progress value={topics.length ? consumed / topics.length : 0}
+              caption={topics.length ? `${consumed} of ${topics.length} with consumer groups` : 'No topics yet'} />
+          })() : undefined} />
+        <StatTile label="Partitions" value={o ? compact(o.partitions) : '–'} info="Total partitions across all topics; each is an ordered slice of a topic"
+          visual={topics.length ? <Segments items={topics.map((t) => ({ label: t.name, value: t.partitions }))} /> : undefined} />
+        <StatTile label="Messages stored" value={o ? compact(o.messages) : '–'} info="Messages currently retained across all topics"
+          visual={topics.length ? <Segments items={topics.map((t) => ({ label: t.name, value: t.messages }))} /> : undefined} />
+        <StatTile label="Consumer groups" value={o ? compact(o.consumerGroups) : '–'} info="Groups of consumers that share a topic's partitions and track offsets together"
+          visual={o ? (o.consumerGroups ? <Segments items={topics.map((t) => ({ label: t.name, value: t.consumerGroups }))} />
+            : <Progress value={0} caption="No consumer groups yet" />) : undefined} />
+        <StatTile label="Live sessions" value={o ? compact(o.liveSessions) : '–'} info="Partition assignments with a recent heartbeat"
+          visual={sessions.data ? <Progress value={sessionCount ? liveCount / sessionCount : 0}
+            caption={sessionCount ? `${liveCount} of ${sessionCount} assignments live` : 'No consumers connected'} /> : undefined} />
+        <StatTile label="Total consumer lag" value={o ? compact(o.totalLag) : '–'} info="Messages not yet acknowledged, summed across all consumer groups"
+          badge={o && o.consumerGroups > 0 ? <LagBadge lag={o.totalLag} /> : undefined}
+          visual={o ? <Progress value={owed ? 1 - lagOwed / owed : 0} tone={o.totalLag ? 'warning' : 'good'}
+            caption={owed ? `${(owed - lagOwed).toLocaleString()} of ${owed.toLocaleString()} acknowledged` : 'No consumer groups yet'} /> : undefined} />
       </div>
 
       <div className="stack">
         <Card
           title="Ingestion rate"
-          subtitle={refreshMs ? `Messages per second, sampled every ${refreshMs / 1000}s while this page is open` : 'Turn on auto-refresh to sample the rate'}
+          info={refreshMs ? `Messages per second, sampled every ${refreshMs / 1000}s while this page is open` : 'Turn on auto-refresh to sample the rate'}
           actions={<span className="num" style={{ fontSize: 20, fontWeight: 600 }}>{currentRate.toFixed(1)}<span className="muted small"> msg/s</span></span>}
         >
           {rate.length < 2 ? (
@@ -72,7 +92,7 @@ export default function OverviewPage() {
           )}
         </Card>
 
-        <Card title="Topics" subtitle="Click a topic to open it" pad={false}
+        <Card title="Topics" info="Your busiest topics by message count. Click a topic to open it." pad={false}
           actions={<Link className="btn sm" to="/topics">All topics</Link>}>
           {overview.isLoading ? <Skeleton /> : !o?.topicSummaries.length ? (
             <Empty title="No topics yet" action={<Link className="btn primary" to="/topics?create=1"><IconPlus /> Create your first topic</Link>}>
@@ -108,7 +128,7 @@ export default function OverviewPage() {
           )}
         </Card>
 
-        <Card title="Live consumer sessions" subtitle="Partition assignments held in the broker's memory right now" pad={false}>
+        <Card title="Live consumer sessions" info="Partition assignments held in the broker's memory right now" pad={false}>
           {!sessions.data?.length ? (
             <Empty title="No consumers connected">
               Start one from the <Link to="/live">Live consumer</Link> page, or connect a gRPC client.

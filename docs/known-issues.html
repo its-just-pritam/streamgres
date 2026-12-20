@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Known issues · Streamgres documentation</title>
+<link rel="icon" href="assets/logo.png">
+<link rel="stylesheet" href="assets/style.css">
+<script src="assets/theme.js"></script>
+<script src="assets/toc.js" defer></script>
+</head>
+<body>
+<header class="topbar"><div class="topbar-inner"><a class="topbar-brand" href="/"><img src="assets/logo.png" width="28" height="28" alt="">Streamgres</a><nav class="topbar-links" aria-label="Site"><a href="/#features">Features</a><a href="index.html" aria-current="page">Docs</a></nav><button class="topbar-theme" type="button" aria-label="Switch theme"></button></div></header>
+<div class="layout">
+<!--NAV:known-issues--><aside class="sidebar"><a class="guide-title" href="index.html">Documentation</a><nav><ol><li><a href="index.html">Overview</a></li><li><a href="storage.html">Topics and storage</a></li><li><a href="producing.html">Producing</a></li><li><a href="consuming.html">Consuming over gRPC</a></li><li><a href="platform.html">Console and live consumer</a></li><li><a href="operations.html">Operations</a></li><li><a href="known-issues.html" class="current">Known issues</a><ol><li><a href="#consuming-issues">Data and consuming</a></li><li><a href="#storage-issues">Producing and storage</a></li><li><a href="#security-issues">Security and configuration</a></li></ol></li><li><a href="roadmap.html">Roadmap: distributed</a></li><li><a href="reference.html">API reference</a></li></ol></nav></aside><!--/NAV-->
+<main>
+
+<h1>Known issues</h1>
+<p class="lede">What is broken or surprising in the backend today, ranked by how likely it is to hurt someone. Each entry says what happens, where the code is, and a direction for a fix. Entries marked <em>reproduced</em> were seen on a running broker while writing this guide.</p>
+
+<div class="table-scroll"><table>
+  <tr><th>#</th><th>Issue</th><th>Impact</th></tr>
+  <tr><td>1</td><td><a href="#leave-reset">One member leaving resets the whole group</a></td><td>All consumers pause</td></tr>
+  <tr><td>2</td><td><a href="#ack-offset">An ack on a moved partition commits the wrong offset</a></td><td>Skipped or repeated messages</td></tr>
+  <tr><td>3</td><td><a href="#dead-members">Rebalancing counts dead members</a></td><td>Partitions nobody reads</td></tr>
+  <tr><td>4</td><td><a href="#idle">Extra members stay idle forever</a></td><td>Idle capacity</td></tr>
+  <tr><td>5</td><td><a href="#memory">Sessions live only in memory</a></td><td>Restart = everyone rejoins; one broker only</td></tr>
+  <tr><td>6</td><td><a href="#threads">Nested session maps are not thread-safe</a></td><td>Rare corrupted assignments</td></tr>
+  <tr><td>7</td><td><a href="#retention">Retention is applied once</a></td><td>Disk grows forever</td></tr>
+  <tr><td>8</td><td><a href="#retries">Ingest retries cannot succeed</a> (fixed)</td><td>None: retries removed</td></tr>
+  <tr><td>9</td><td><a href="#random">Keyless messages use a blocking random source</a></td><td>Possible ingest stalls</td></tr>
+  <tr><td>10</td><td><a href="#auth">Authentication gaps</a></td><td>Security</td></tr>
+  <tr><td>11</td><td><a href="#small">Smaller things</a></td><td>Confusion</td></tr>
+</table></div>
+
+<h2 id="consuming-issues">Data and consuming</h2>
+
+<h3 id="leave-reset">1 · One member leaving resets the whole group <small>(reproduced)</small></h3>
+<p><code>leave</code> wipes every session in the group, not just the caller's. All other members lose their partitions and must <code>refresh</code> or rejoin. Closing one console Live tab, or stopping one service instance, pauses every consumer in the group, and the next joins hand out partitions from scratch. The <a href="consuming.html#walkthrough">rebalance walkthrough</a> shows it: billing-2 left, and billing-1 had to rejoin with three new sessions.</p>
+<p>This is the most likely cause of a live consumer that "disconnects after a while". Long test runs of a single live consumer, direct and through the dev proxy, stayed connected for 6 to 8 minutes, so the SSE connection itself is not the problem.</p>
+<p><strong>Where:</strong> <code>ConsumerStreamingServiceImpl.leave</code>.<br>
+<strong>Fix direction:</strong> remove only the leaving instance's sessions, then rebalance the remaining members.</p>
+
+<h3 id="ack-offset">2 · An ack on a moved partition commits the wrong offset</h3>
+<p>When an ack names a partition other than the session's current one (a rebalance moved the session), <code>verifyAndUpdatePartition</code> is given <code>livePartition.getOffset()</code>, the offset of the session's <em>current</em> partition, instead of the offset in the ack. It writes that number onto the partition named in the ack.</p>
+<div class="table-scroll"><table>
+  <tr><th>Example</th><th>Value</th></tr>
+  <tr><td>Session moved from partition 0 to partition 2</td><td></td></tr>
+  <tr><td>Client acks partition 0, offset 15 (this session made the last ack there)</td><td>what it meant to commit</td></tr>
+  <tr><td>Session's in-memory offset (partition 2)</td><td>900</td></tr>
+  <tr><td>Written to partition 0</td><td><strong>900</strong>: messages 16–900 of partition 0 are skipped</td></tr>
+</table></div>
+<p><strong>Where:</strong> <code>ConsumerStreamingServiceImpl.ack</code>, the <code>else</code> branch.<br>
+<strong>Fix direction:</strong> pass <code>request.getOffset()</code>.</p>
+
+<h3 id="dead-members">3 · Rebalancing counts dead members</h3>
+<p><code>balancePartitions</code> divides partitions over every instance in the current assignment plus the joiner, including instances whose sessions have expired. A crashed consumer keeps being assigned partitions under fresh sessions nobody uses, and those partitions are not read until a <code>leave</code> empties the group. The owner of partition <em>p</em> is <code>instances[p % N]</code> over a <code>HashSet</code>, so assignments can also shuffle on every rebalance when membership did not change.</p>
+<p><strong>Fix direction:</strong> drop instances whose <code>lastUpdated + timeout</code> has passed, and sort instances before assigning.</p>
+
+<h3 id="idle">4 · Extra members stay idle forever</h3>
+<p>With more members than partitions, a joiner gets nothing, and nothing tells it when a partition frees up. The Live page shows <span class="pill idle">IDLE</span> and stays so until reopened.</p>
+
+<h3 id="memory">5 · Sessions live only in memory</h3>
+<p><code>activeSessions</code>, <code>activeUsers</code> and <code>consumerStateMap</code> are static maps in one JVM. A broker restart drops every session, and consumers must rejoin (committed offsets survive). Two broker instances cannot serve one group. Running more than one broker replica is not supported; <a href="roadmap.html">Roadmap: distributed</a> has the plan.</p>
+
+<h3 id="threads">6 · Nested session maps are not thread-safe</h3>
+<p>The three top-level maps are <code>ConcurrentHashMap</code>s, but the maps inside them (<code>LiveUser.topics</code>, <code>LiveTopic.consumerGroups</code>, <code>LiveConsumerGroup.partitions</code>) are plain <code>HashMap</code>s, changed by gRPC threads during join, leave and rebalance. The console copies them before reading; the gRPC code paths do not. Concurrent joins in one group can race.</p>
+
+<h2 id="storage-issues">Producing and storage</h2>
+
+<h3 id="retention">7 · Retention is applied once</h3>
+<p>A topic's retention becomes one <code>drop_chunks</code> call when its partition tables are created, while they are empty. No retention policy is registered, so nothing is ever dropped afterwards.</p>
+<p><strong>Fix direction:</strong> <code>SELECT add_retention_policy('&lt;table&gt;', INTERVAL '&lt;n&gt; hours')</code> per partition table at creation, and <code>remove_retention_policy</code> on delete.</p>
+
+<h3 id="retries">8 · Ingest retries cannot succeed</h3>
+<p><strong>Fixed.</strong> Each partition write used to be retried 3 times inside one <code>@Transactional</code>. After a PostgreSQL statement fails, the transaction is aborted, so every retry failed with <em>current transaction is aborted</em> and only added latency. The retries are gone: a failed write now fails the batch at once, rolls it back, and the producer gets a 500 it can resend. The database error is kept as the exception's cause, so it reaches the broker log. If automatic retries are wanted, they belong around a new transaction, for transient errors only.<br><strong>Where:</strong> <code>BasePartitionIngestion.ingest</code>.</p>
+
+<h3 id="random">9 · Keyless messages use a blocking random source</h3>
+<p>A message without a key picks its partition with <code>SecureRandom.getInstanceStrong()</code>, which can block on some Linux hosts while the kernel gathers entropy, stalling ingest. Partition choice does not need cryptographic randomness: <code>ThreadLocalRandom</code> is enough.<br><strong>Where:</strong> <code>PartitionHashGenerator</code>.</p>
+
+<h2 id="security-issues">Security and configuration</h2>
+
+<h3 id="auth">10 · Authentication gaps</h3>
+<p>Every REST endpoint and every gRPC consumer call now checks credentials: a console session, or the tenant's client secret. What remains:</p>
+<ul>
+  <li><strong>Warn mode opens gRPC.</strong> Secrets are required by default, but with <code>GRPC_AUTH_REQUIRED=false</code> anyone who can reach port 9090 can consume any tenant's topics by naming the tenant, without a secret.</li>
+  <li><strong>Signed requests can be replayed:</strong> <code>X-Timestamp</code> is signed but never compared with the clock.</li>
+  <li><strong>No TLS.</strong> Secrets and session tokens cross the network in plain text.</li>
+  <li><strong>Sessions are not revocable.</strong> Logging out clears the cookie, but a token copied earlier works until it expires. There is no login rate limiting.</li>
+</ul>
+<p><strong>Where:</strong> <code>auth/WebConfig</code>, <code>auth/ClientAuthInterceptor</code>, <code>auth/GrpcClientAuthInterceptor</code>, <code>auth/SessionTokenService</code>. Details are in <a href="operations.html#auth">Operations</a>.</p>
+
+<h3 id="small">11 · Smaller things</h3>
+<ul>
+  <li><strong>JPA properties are ignored.</strong> <code>jpa.hibernate:ddl-auto</code> and <code>jpa.properties…</code> lack the <code>spring.</code> prefix. Harmless today, but misleading.</li>
+  <li><strong>A blank message gives 500, not 400.</strong> No handler maps the validation error.</li>
+  <li><strong><code>ack</code> serves one ack per stream.</strong> The RPC is bidirectional, but the broker completes it after the first ack. Not a bug as such, but clients must know.</li>
+  <li><strong><code>consumerId</code> in assignments is <code>&lt;group&gt;-&lt;partition&gt;</code></strong>, which looks like an instance id and is easy to misread.</li>
+  <li><strong><code>StreamingError</code></strong> is declared in the proto but never returned.</li>
+</ul>
+
+<div class="pager">
+  <a href="operations.html"><small>Previous</small>← Operations</a>
+  <a class="next" href="roadmap.html"><small>Next</small>Roadmap: distributed →</a>
+</div>
+</main>
+<nav class="toc" aria-label="On this page" hidden></nav>
+</div>
+</body>
+</html>

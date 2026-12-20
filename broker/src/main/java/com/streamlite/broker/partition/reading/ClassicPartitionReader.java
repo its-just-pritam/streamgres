@@ -26,9 +26,9 @@ public class ClassicPartitionReader extends BasePartitionReader {
      * @param offset last offset already consumed; the page starts after it
      * @param limit maximum number of messages to return
      */
-    public ClassicPartitionReader(String topicName, Integer partition, Long offset, Integer limit) {
+    public ClassicPartitionReader(String tablePrefix, Integer partition, Long offset, Integer limit) {
 
-        String partitionName = topicName + "_" + "partition" + "_" + partition;
+        String partitionName = tablePrefix + "_" + "partition" + "_" + partition;
         // Ordered by offset only: a timestamp-based lower bound would skip messages
         // that were produced with an older timestamp than an earlier offset
         this.readerQuery = String.format("""

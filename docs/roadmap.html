@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Roadmap: running distributed · Streamgres documentation</title>
+<link rel="icon" href="assets/logo.png">
+<link rel="stylesheet" href="assets/style.css">
+<script src="assets/theme.js"></script>
+<script src="assets/toc.js" defer></script>
+</head>
+<body>
+<header class="topbar"><div class="topbar-inner"><a class="topbar-brand" href="/"><img src="assets/logo.png" width="28" height="28" alt="">Streamgres</a><nav class="topbar-links" aria-label="Site"><a href="/#features">Features</a><a href="index.html" aria-current="page">Docs</a></nav><button class="topbar-theme" type="button" aria-label="Switch theme"></button></div></header>
+<div class="layout">
+<!--NAV:roadmap--><aside class="sidebar"><a class="guide-title" href="index.html">Documentation</a><nav><ol><li><a href="index.html">Overview</a></li><li><a href="storage.html">Topics and storage</a></li><li><a href="producing.html">Producing</a></li><li><a href="consuming.html">Consuming over gRPC</a></li><li><a href="platform.html">Console and live consumer</a></li><li><a href="operations.html">Operations</a></li><li><a href="known-issues.html">Known issues</a></li><li><a href="roadmap.html" class="current">Roadmap: distributed</a><ol><li><a href="#today">What ties it to one broker</a></li><li><a href="#goals">Goals and non-goals</a></li><li><a href="#design">Target design</a></li><li><a href="#alternatives">Alternatives considered</a></li><li><a href="#ordering">Prerequisite: offset ordering</a></li><li><a href="#phases">Phases</a></li><li><a href="#clients">What changes for clients</a></li><li><a href="#open">Open questions</a></li></ol></li><li><a href="reference.html">API reference</a></li></ol></nav></aside><!--/NAV-->
+<main>
+
+<h1>Roadmap: running distributed</h1>
+<p class="lede">Streamgres runs as a single broker today. This page is the plan for running several identical brokers behind one load balancer, so that a broker can be added, restarted or lost without stopping consumers. <strong>None of it is built yet</strong>: it records what stands in the way, the design we intend to follow, and the order of the work.</p>
+
+<div class="note"><p>Everything durable is already in TimescaleDB: messages, topics, consumer groups and committed offsets. Offsets come from a per-partition <code>BIGSERIAL</code>, so two brokers can already write to the same partition without handing out the same offset. The work is almost entirely about <em>live</em> state that sits in one broker's memory.</p></div>
+
+<h2 id="today">What ties Streamgres to one broker</h2>
+<div class="table-scroll"><table>
+  <tr><th>Piece</th><th>Where it lives today</th><th>What breaks with two brokers</th></tr>
+  <tr><td>Group membership and sessions</td><td>Static maps in <code>ConsumerConnections</code>: <code>activeSessions</code>, <code>activeListeners</code>, <code>consumerStateMap</code></td><td>A client that joins on broker A and sends <code>listen</code> to broker B gets <code>NOT_FOUND</code>. Two brokers can rebalance the same group at the same time and hand out conflicting sessions.</td></tr>
+  <tr><td>The <code>REBALANCING</code> guard</td><td>A check-then-set on <code>consumerStateMap</code></td><td>Each broker has its own flag, so it guards nothing across brokers (and is not atomic even on one; see <a href="known-issues.html#threads">Known issues 6</a>).</td></tr>
+  <tr><td>Session expiry</td><td><code>SessionReaper</code>, one per JVM</td><td>Each reaper only sees its own broker's sessions.</td></tr>
+  <tr><td>Console live consumer</td><td><code>LiveConsumerService</code> streams and their SSE emitters</td><td>The stream exists on the broker that opened it. A stop or ack request that lands on another broker finds nothing.</td></tr>
+  <tr><td>Client-secret cache</td><td><code>ClientSecretCache</code>, one per JVM, 60 s TTL</td><td>After a secret is regenerated, other brokers keep accepting the old one for up to 60 s. Tolerable, but it should be stated or invalidated.</td></tr>
+  <tr><td>Console sign-in key</td><td><code>AUTH_JWT_SECRET</code>; random per start when blank</td><td>Tokens signed by one broker are rejected by the others, so console users are signed out at random.</td></tr>
+  <tr><td>Stream metrics</td><td><code>StreamMetricsCollector</code> on every broker</td><td>Every broker runs the same collection queries, and gauges are reported once per broker.</td></tr>
+</table></div>
+
+<p>Already fine across brokers: producing (one transaction per request, offsets from Postgres), topic and group metadata, and committed offsets. Acks are fenced in the database already: <code>commitOffset</code> records the acking session, and <code>commitAndReleaseIfOwner</code> only releases a partition for its owner. The gRPC <a href="operations.html">max connection age</a> already makes long-lived streams reconnect, which is what spreads them over new brokers.</p>
+
+<h2 id="goals">Goals and non-goals</h2>
+<ul>
+  <li><strong>Goal:</strong> any number of identical brokers behind one address; any RPC may land on any broker.</li>
+  <li><strong>Goal:</strong> losing a broker costs its clients a reconnect and a <code>refresh</code>, nothing more. Delivery stays at-least-once.</li>
+  <li><strong>Goal:</strong> no new infrastructure. Postgres is already the source of truth, so it is also the coordinator.</li>
+  <li><strong>Goal:</strong> no protocol change for clients that already follow the <a href="consuming.html#loop">consumer loop</a>.</li>
+  <li><strong>Not now:</strong> several regions, scaling the database itself, and exactly-once delivery.</li>
+</ul>
+
+<h2 id="design">Target design: Postgres as the group coordinator</h2>
+
+<figure>
+<svg viewBox="0 0 860 330" role="img" aria-label="Clients reach any of several stateless brokers through a load balancer; all brokers share group state and messages in TimescaleDB">
+  <defs><marker id="a-dist" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="head"/></marker></defs>
+  <rect class="box" x="20" y="40" width="150" height="56" rx="8"/><text class="tb" x="34" y="64">Consumers</text><text class="ts" x="34" y="82">gRPC</text>
+  <rect class="box" x="20" y="130" width="150" height="56" rx="8"/><text class="tb" x="34" y="154">Producers</text><text class="ts" x="34" y="172">REST</text>
+  <rect class="box" x="20" y="220" width="150" height="56" rx="8"/><text class="tb" x="34" y="244">Console</text><text class="ts" x="34" y="262">REST + SSE</text>
+  <rect class="zone" x="220" y="40" width="120" height="236" rx="8"/><text class="tb" x="236" y="64">Load</text><text class="tb" x="236" y="82">balancer</text><text class="ts" x="236" y="104">HTTP/2-aware</text><text class="ts" x="236" y="120">for gRPC</text>
+  <path class="line" d="M170 68H218" marker-end="url(#a-dist)"/><path class="line" d="M170 158H218" marker-end="url(#a-dist)"/><path class="line" d="M170 248H218" marker-end="url(#a-dist)"/>
+  <rect class="acc" x="390" y="40" width="160" height="56" rx="8"/><text class="tb" x="404" y="64">Broker 1</text><text class="ts" x="404" y="82">no group state</text>
+  <rect class="acc" x="390" y="130" width="160" height="56" rx="8"/><text class="tb" x="404" y="154">Broker 2</text><text class="ts" x="404" y="172">no group state</text>
+  <rect class="acc" x="390" y="220" width="160" height="56" rx="8"/><text class="tb" x="404" y="244">Broker N</text><text class="ts" x="404" y="262">no group state</text>
+  <path class="line" d="M340 68H388" marker-end="url(#a-dist)"/><path class="line" d="M340 158H388" marker-end="url(#a-dist)"/><path class="line" d="M340 248H388" marker-end="url(#a-dist)"/>
+  <rect class="zone" x="600" y="40" width="240" height="236" rx="8"/><text class="tb" x="616" y="64">TimescaleDB</text>
+  <rect class="cell" x="616" y="80" width="208" height="40" rx="6"/><text class="tms" x="628" y="104">partition tables (today)</text>
+  <rect class="cell" x="616" y="128" width="208" height="40" rx="6"/><text class="tms" x="628" y="152">consumer_metadata (today)</text>
+  <rect class="good" x="616" y="176" width="208" height="40" rx="6"/><text class="tm" x="628" y="200">consumer_group (new)</text>
+  <rect class="good" x="616" y="224" width="208" height="40" rx="6"/><text class="tm" x="628" y="248">consumer_session (new)</text>
+  <path class="line" d="M550 68H598" marker-end="url(#a-dist)"/><path class="line" d="M550 158H598" marker-end="url(#a-dist)"/><path class="line" d="M550 248H598" marker-end="url(#a-dist)"/>
+  <text class="ts" x="20" y="312">Brokers become interchangeable: what is in the static maps today moves to the two green tables.</text>
+</svg>
+<figcaption><b>The target shape.</b> The load balancer must balance gRPC per request stream, not per TCP connection, or every stream from one client stays on one broker. The max connection age covers the rest.</figcaption>
+</figure>
+
+<p>The in-memory maps become two tables. A sketch:</p>
+<pre data-title="proposed schema"><code><span class="k">CREATE TABLE</span> consumer_group (
+  tenant_id   <span class="k">text</span>, topic <span class="k">text</span>, group_name <span class="k">text</span>,
+  state       <span class="k">text</span>   <span class="k">NOT NULL</span>,      <span class="c">-- ACTIVE, IDLE</span>
+  generation  <span class="k">bigint</span> <span class="k">NOT NULL</span>,      <span class="c">-- +1 on every rebalance</span>
+  updated_at  <span class="k">timestamptz</span>,
+  <span class="k">PRIMARY KEY</span> (tenant_id, topic, group_name)
+);
+<span class="k">CREATE TABLE</span> consumer_session (
+  session        <span class="k">uuid PRIMARY KEY</span>,
+  tenant_id      <span class="k">text</span>, topic <span class="k">text</span>, group_name <span class="k">text</span>,
+  partition_id   <span class="k">int</span>,
+  instance_id    <span class="k">text</span>,
+  generation     <span class="k">bigint</span>,             <span class="c">-- the rebalance that issued it</span>
+  timeout_s      <span class="k">int</span>,
+  batch_size     <span class="k">int</span>,
+  last_heartbeat <span class="k">timestamptz</span>
+);</code></pre>
+
+<div class="table-scroll"><table>
+  <tr><th>RPC</th><th>Today</th><th>Distributed</th></tr>
+  <tr><td><code>join</code></td><td>Flag the group <code>REBALANCING</code>, run <code>balancePartitions</code>, swap the maps</td><td>One transaction: <code>SELECT … FOR UPDATE</code> on the group row, bump <code>generation</code>, run the same <code>balancePartitions</code> (it is already a pure function), replace the group's session rows. A second join waits on the row lock instead of being told <code>REBALANCING</code>.</td></tr>
+  <tr><td><code>refresh</code></td><td>Read the maps</td><td>Select the instance's sessions for the current generation.</td></tr>
+  <tr><td><code>listen</code></td><td>Map lookup, then <code>findReadTarget</code></td><td>One query that checks the session (owner tenant, not expired) <em>and</em> resolves the read target, so a heartbeat still costs one lookup plus the read. The heartbeat time is written only if the stored one is older than a fraction of the timeout (for example 30 s), so a session costs at most a couple of writes a minute however often it polls.</td></tr>
+  <tr><td><code>ack</code></td><td><code>commitOffset</code>, fenced by session</td><td>Unchanged, plus the session's generation in the <code>WHERE</code>, so an ack from before a rebalance cannot land after it.</td></tr>
+  <tr><td><code>pulse</code></td><td>Touch <code>lastUpdated</code></td><td>The same throttled heartbeat write.</td></tr>
+  <tr><td><code>leave</code></td><td>Reset the group in the maps</td><td>A transaction on the group row, like <code>join</code>.</td></tr>
+  <tr><td>Session expiry</td><td><code>SessionReaper</code> per JVM</td><td>Every broker runs the reaper, but only the holder of a <code>pg_try_advisory_lock</code> does the work. Expiry is a delete of stale rows plus a generation bump, so running it twice is harmless.</td></tr>
+</table></div>
+
+<p>Each broker may keep a short-lived cache of session rows to save the lookup on <code>listen</code>. The generation check on <code>ack</code> bounds how wrong a stale cache can be: at worst a few extra messages are delivered, which at-least-once already allows.</p>
+
+<h2 id="alternatives">Alternatives considered</h2>
+<div class="table-scroll"><table>
+  <tr><th>Option</th><th>For</th><th>Against</th></tr>
+  <tr><td><strong>Postgres tables</strong> (proposed)</td><td>No new moving parts; transactions and row locks give correct rebalances; any broker answers any RPC</td><td>Heartbeats become database writes; needs throttling and a read on every <code>listen</code></td></tr>
+  <tr><td>Group coordinator per broker (Kafka-style): each group hashed to one broker that holds a lease in Postgres</td><td>Heartbeats stay in memory; cheapest per heartbeat</td><td>Requests for a group must reach its coordinator (forwarding or redirects), plus lease handover and failover logic</td></tr>
+  <tr><td>External store (Redis, etcd)</td><td>Fast, built-in TTLs and leases</td><td>A new dependency to run, secure and back up, for state that fits in Postgres</td></tr>
+</table></div>
+<p>Start with Postgres tables. Move to coordinator leases only if heartbeat writes turn out to be the bottleneck, and measure first.</p>
+
+<h2 id="ordering">Prerequisite: offsets that are safe to read past</h2>
+<p>A <code>BIGSERIAL</code> hands out offsets in the order transactions <em>ask</em>, not the order they <em>commit</em>. If two ingest requests write to the same partition at once, offset 12 can commit before offset 11. A consumer that reads in between sees 12, acks it, and never receives 11, because the next read starts after the committed offset.</p>
+<div class="warn"><p>This can already happen with one broker when producers send to the same partition concurrently. More brokers mean more concurrent writers, so it must be fixed first.</p></div>
+<p>The simplest fix is to serialize writers per partition: take <code>pg_advisory_xact_lock</code> on the partition at the start of the ingest transaction. Writes to one partition become one at a time, and different partitions stay parallel. If that costs too much throughput, the alternative is to only read up to the highest offset below which no transaction is still in flight.</p>
+
+<h2 id="phases">Phases</h2>
+<div class="table-scroll"><table>
+  <tr><th>Phase</th><th>Work</th><th>Done when</th></tr>
+  <tr><td>0 · Groundwork<br><small>still one broker</small></td><td>Per-partition ingest lock (<a href="#ordering">above</a>). Refuse to start without <code>AUTH_JWT_SECRET</code> when more than one replica is configured. A broker id in logs and metrics. Make topic and group creation idempotent so two brokers creating the same topic do not fail. Do rebalances under one lock per group, which also fixes <a href="known-issues.html#threads">Known issues 6</a>.</td><td>No behaviour change for clients; concurrent producers to one partition can no longer cause skipped messages</td></tr>
+  <tr><td>1 · Group state in Postgres</td><td>The two tables and a schema change for them. <code>join</code>, <code>refresh</code>, <code>listen</code>, <code>ack</code>, <code>pulse</code>, <code>leave</code> and the reaper read and write them, as in <a href="#design">the design</a>. The static maps go away, or stay only as a read cache.</td><td>With two brokers behind a balancer, a client joins on one and listens on the other; stopping a broker only makes its clients reconnect and refresh</td></tr>
+  <tr><td>2 · Console and shared caches</td><td>The console's sessions view reads the new tables. Live consumer streams use sticky routing for their SSE connection, or their stop and ack requests carry the stream id and are forwarded. A regenerated secret notifies other brokers with <code>LISTEN/NOTIFY</code> instead of waiting out the cache TTL. Stream metrics are collected by one broker at a time (advisory lock).</td><td>The console behaves the same whichever broker serves it</td></tr>
+  <tr><td>3 · Deployment</td><td>A compose profile and an example with several broker replicas behind an HTTP/2-aware proxy (Envoy or nginx with gRPC support). Readiness and liveness endpoints. A rolling-restart procedure in <a href="operations.html">Operations</a>.</td><td>A rolling restart with consumers attached loses nothing and needs no manual step</td></tr>
+  <tr><td>4 · Later</td><td>Push instead of poll: ingest sends <code>NOTIFY</code> and <code>listen</code> streams wake on it. Consumer reads from a read replica (the consumer reads already use their own connection pool, <code>consumerTemplate</code>), with the committed offset still read from the primary. Scaling the database itself, only if one Postgres becomes the limit.</td><td>Decided case by case</td></tr>
+</table></div>
+
+<h2 id="clients">What changes for clients</h2>
+<ul>
+  <li><strong>Nothing in the protocol.</strong> The RPCs and messages stay the same.</li>
+  <li><strong>Point at the balancer</strong>, not at a broker.</li>
+  <li><strong>Recover as today:</strong> <code>NOT_FOUND</code> on <code>listen</code> or <code>connected=false</code> on <code>ack</code> or <code>pulse</code> means refresh, then rejoin if that is empty. <code>UNAVAILABLE</code> means reconnect, which clients already need for the connection age.</li>
+  <li><strong>Fewer <code>REBALANCING</code> replies:</strong> a join that meets another join waits briefly instead of being told to retry. Clients that retry on <code>REBALANCING</code> keep working.</li>
+</ul>
+
+<h2 id="open">Open questions</h2>
+<ul>
+  <li><strong>Heartbeat write budget.</strong> How many sessions, polling how often, do we need to support? That decides whether Postgres tables are enough or coordinator leases are needed.</li>
+  <li><strong>Joining while another join runs:</strong> wait on the lock with a time limit, or keep answering <code>REBALANCING</code>?</li>
+  <li><strong>Session cache on brokers:</strong> keep one, and for how long?</li>
+  <li><strong>Schema changes:</strong> the broker runs with <code>ddl-auto: none</code>, so the new tables need a migration step. Do we adopt a migration tool (Flyway or Liquibase) as part of phase 1?</li>
+  <li><strong>Live consumer routing:</strong> sticky sessions at the balancer, or forwarding between brokers?</li>
+</ul>
+
+<div class="pager">
+  <a href="known-issues.html"><small>Previous</small>← Known issues</a>
+  <a class="next" href="reference.html"><small>Next</small>API reference →</a>
+</div>
+</main>
+<nav class="toc" aria-label="On this page" hidden></nav>
+</div>
+</body>
+</html>

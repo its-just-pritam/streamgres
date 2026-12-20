@@ -32,7 +32,7 @@ public class ConsumerMetadata {
     @Column(name = "name")
     private String name;
 
-    /** Id of the owning {@link com.streamlite.broker.user.model.TopicUser}. */
+    /** Id of the owning {@link com.streamlite.broker.user.model.User}. */
     @Column(name = "user_id")
     private UUID userId;
 

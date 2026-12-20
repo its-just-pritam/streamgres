@@ -2,6 +2,8 @@ import { Link, useSearchParams } from 'react-router-dom'
 import { useOverview } from '../lib/hooks'
 import { Card, Empty } from '../components/ui'
 import ProducerPanel from '../components/ProducerPanel'
+import { Select } from '../components/Select'
+import { compact } from '../lib/format'
 
 export default function ProducePage() {
   const overview = useOverview()
@@ -24,12 +26,15 @@ export default function ProducePage() {
         <Card
           title="Message"
           actions={
-            <label className="row small">
-              <span className="muted">Topic</span>
-              <select style={{ width: 220 }} value={selected} onChange={(e) => setParams({ topic: e.target.value })}>
-                {topics.map((t) => <option key={t.name} value={t.name}>{t.name} ({t.partitions} partitions)</option>)}
-              </select>
-            </label>
+            <div className="row small">
+              <span className="muted" id="produce-topic">Topic</span>
+              <Select labelledBy="produce-topic" width={280} size="sm" value={selected} onChange={(v) => setParams({ topic: v })}
+                options={topics.map((t) => ({
+                  value: t.name,
+                  label: t.name,
+                  meta: `${t.partitions} partition${t.partitions === 1 ? '' : 's'} · ${compact(t.messages)} messages`,
+                }))} />
+            </div>
           }
         >
           {topic && <ProducerPanel key={topic.name} topic={topic.name} partitions={topic.partitions} />}

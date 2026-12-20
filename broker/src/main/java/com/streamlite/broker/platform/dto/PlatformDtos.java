@@ -207,4 +207,56 @@ public final class PlatformDtos {
     public record PartitionForKey(
             String key,
             int partition) {}
+
+    /**
+     * The console's Performance page for one tenant over a time range, read from Prometheus. Series are
+     * [epoch seconds, value] pairs; latencies are in milliseconds. {@code broker} is only set for the ADMIN tenant.
+     *
+     * @param available false when Prometheus is not configured or did not answer; {@code message} says which
+     * @param topic     the topic the series are narrowed to, or null for all of the tenant's topics
+     * @param producedTotal    messages produced over the range
+     * @param producedPrevious messages produced over the range before it, for comparison
+     */
+    public record Performance(
+            String range,
+            long stepSeconds,
+            boolean available,
+            String message,
+            String topic,
+            List<double[]> produced,
+            List<double[]> delivered,
+            List<double[]> lag,
+            List<double[]> ingestP50,
+            List<double[]> ingestP95,
+            List<double[]> ingestP99,
+            List<double[]> readP50,
+            List<double[]> readP95,
+            List<double[]> readP99,
+            double producedTotal,
+            double producedPrevious,
+            List<RefusalStat> errors,
+            BrokerHealth broker) {
+
+        public static Performance unavailable(String range, long stepSeconds, String topic, String message) {
+            return new Performance(range, stepSeconds, false, message, topic, List.of(), List.of(), List.of(),
+                    List.of(), List.of(), List.of(), List.of(), List.of(), List.of(), 0, 0, List.of(), null);
+        }
+    }
+
+    /** One kind of failed or refused call: its total over the range and its count per step. */
+    public record RefusalStat(String key, String label, double total, List<double[]> points) {
+    }
+
+    /** Whole-broker health, shared by every tenant. CPU in percent of the process, heap in bytes. */
+    public record BrokerHealth(
+            List<double[]> cpu,
+            double cores,
+            List<double[]> heapUsed,
+            double heapMax,
+            List<double[]> dbActive,
+            double dbMax,
+            double dbPending,
+            double acquireMs,
+            List<double[]> grpcOpen) {
+    }
 }

@@ -2,6 +2,7 @@ package com.streamlite.broker.topic.service;
 
 import com.streamlite.broker.partition.PartitionHashGenerator;
 import com.streamlite.broker.partition.dto.PartitionMessageDto;
+import com.streamlite.broker.partition.PartitionTables;
 import com.streamlite.broker.partition.exception.PartitionIngestionException;
 import com.streamlite.broker.partition.ingestion.BasePartitionIngestion;
 import com.streamlite.broker.partition.ingestion.factory.PartitionIngestionFactory;
@@ -10,8 +11,8 @@ import com.streamlite.broker.topic.exception.TopicNotFoundException;
 import com.streamlite.broker.topic.model.TopicMetadata;
 import com.streamlite.broker.topic.repository.TopicMetadataRepository;
 import com.streamlite.broker.user.exception.UserNotFoundException;
-import com.streamlite.broker.user.model.TopicUser;
-import com.streamlite.broker.user.repository.TopicUserRepository;
+import com.streamlite.broker.user.model.User;
+import com.streamlite.broker.user.repository.UserRepository;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.micrometer.core.instrument.Counter;
@@ -33,7 +34,7 @@ public class TopicIngestionService {
 
     private final JdbcTemplate datastoreTemplate;
     private final TopicMetadataRepository topicMetadataRepository;
-    private final TopicUserRepository topicUserRepository;
+    private final UserRepository userRepository;
     private final MeterRegistry meterRegistry;
     private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
 
@@ -43,13 +44,13 @@ public class TopicIngestionService {
             @Autowired
             TopicMetadataRepository topicMetadataRepository,
             @Autowired
-            TopicUserRepository topicUserRepository,
+            UserRepository userRepository,
             @Autowired
             MeterRegistry meterRegistry) {
         this.meterRegistry = meterRegistry;
         this.datastoreTemplate = datastoreTemplate;
         this.topicMetadataRepository = topicMetadataRepository;
-        this.topicUserRepository = topicUserRepository;
+        this.userRepository = userRepository;
     }
 
     /**
@@ -57,26 +58,26 @@ public class TopicIngestionService {
      *
      * The partition is a hash of the message key modulo the partition count, so equal keys keep their
      * order within one partition; messages without a key go to a random partition. Each partition gets
-     * one batch insert, retried up to three more times on failure. The datastore {@link JdbcTemplate}
-     * uses the same data source as JPA, so all partition writes join this method's transaction and a
-     * failure rolls back the whole batch. Since PostgreSQL aborts a transaction after a failed statement,
-     * the retries only help with failures that happen before a statement reaches the database. On success
+     * one batch insert. The datastore {@link JdbcTemplate} uses the same data source as JPA, so all
+     * partition writes join this method's transaction and any failure rolls back the whole batch; the
+     * producer gets a 500 and can resend it. There is no retry inside the transaction, because PostgreSQL
+     * rejects every statement after one has failed. On success
      * the {@code streamgres.messages.ingested} counter, tagged by user and topic, grows by the batch size.
      *
      * @param topicIngestionRequestList sanitized messages
      * @throws UserNotFoundException if no user has this tenant id
      * @throws TopicNotFoundException if the user has no live topic with this name
-     * @throws PartitionIngestionException if a partition still fails after all retries
+     * @throws PartitionIngestionException if writing a partition fails
      * @throws IllegalArgumentException if headers cannot be serialized
      */
     @Transactional(rollbackOn = PartitionIngestionException.class)
     public void ingest(String tenantId, String topicName, List<TopicIngestionRequest> topicIngestionRequestList) {
 
-        Optional<TopicUser> topicUser = topicUserRepository.findByTenantId(tenantId);
-        if(topicUser.isEmpty())
+        Optional<User> user = userRepository.findByTenantId(tenantId);
+        if(user.isEmpty())
             throw new UserNotFoundException("User " + tenantId + " not found!");
 
-        Optional<TopicMetadata> topicMetadata = topicMetadataRepository.findByUserIdAndTopicName(topicUser.get().getId(), topicName);
+        Optional<TopicMetadata> topicMetadata = topicMetadataRepository.findByUserIdAndTopicName(user.get().getId(), topicName);
         if(topicMetadata.isEmpty())
             throw new TopicNotFoundException("Topic " + topicName + " does not exist!");
 
@@ -102,13 +103,14 @@ public class TopicIngestionService {
         for(Integer partition: partitionToMessageMap.keySet()) {
 
             BasePartitionIngestion partitionIngestion = PartitionIngestionFactory.get(
-                    topicMetadata.get().getType(), topicName, partition, partitionToMessageMap.get(partition));
+                    topicMetadata.get().getType(), PartitionTables.prefix(topicMetadata.get().getUserId(), topicName),
+                    partition, partitionToMessageMap.get(partition));
 
             partitionIngestionList.add(partitionIngestion);
         }
 
         for(BasePartitionIngestion partitionIngestion: partitionIngestionList) {
-            partitionIngestion.ingest(datastoreTemplate, 3);
+            partitionIngestion.ingest(datastoreTemplate);
         }
 
         Counter.builder("streamgres.messages.ingested")

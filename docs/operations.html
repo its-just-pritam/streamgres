@@ -1,0 +1,244 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Operations · Streamgres documentation</title>
+<link rel="icon" href="assets/logo.png">
+<link rel="stylesheet" href="assets/style.css">
+<script src="assets/theme.js"></script>
+<script src="assets/toc.js" defer></script>
+</head>
+<body>
+<header class="topbar"><div class="topbar-inner"><a class="topbar-brand" href="/"><img src="assets/logo.png" width="28" height="28" alt="">Streamgres</a><nav class="topbar-links" aria-label="Site"><a href="/#features">Features</a><a href="index.html" aria-current="page">Docs</a></nav><button class="topbar-theme" type="button" aria-label="Switch theme"></button></div></header>
+<div class="layout">
+<!--NAV:operations--><aside class="sidebar"><a class="guide-title" href="index.html">Documentation</a><nav><ol><li><a href="index.html">Overview</a></li><li><a href="storage.html">Topics and storage</a></li><li><a href="producing.html">Producing</a></li><li><a href="consuming.html">Consuming over gRPC</a></li><li><a href="platform.html">Console and live consumer</a></li><li><a href="operations.html" class="current">Operations</a><ol><li><a href="#compose">Running with docker compose</a></li><li><a href="#local">Running locally</a></li><li><a href="#config">Configuration</a></li><li><a href="#auth">Authentication</a></li><li><a href="#openapi">API docs</a></li><li><a href="#metrics">Metrics</a></li><li><a href="#sql">Useful SQL</a></li></ol></li><li><a href="known-issues.html">Known issues</a></li><li><a href="roadmap.html">Roadmap: distributed</a></li><li><a href="reference.html">API reference</a></li></ol></nav></aside><!--/NAV-->
+<main>
+
+<h1>Operations</h1>
+<p class="lede">Running the broker, configuring it, signing requests, and watching it with metrics.</p>
+
+<h2 id="compose">Running with docker compose</h2>
+<p><code>docker compose up --build</code> from the repository root starts the whole stack:</p>
+<div class="table-scroll"><table>
+  <tr><th>Service</th><th>Host port</th><th>What it is</th></tr>
+  <tr><td><code>datastore</code></td><td>5432</td><td>TimescaleDB (<code>timescale/timescaledb:latest-pg14</code>), initialised from <code>timescaledb/initdb/init.sql</code></td></tr>
+  <tr><td><code>broker</code></td><td>8080, 9090</td><td>REST and gRPC</td></tr>
+  <tr><td><code>ui</code></td><td>3001</td><td>The console, served by nginx, which proxies <code>/api/</code> to <code>broker:8080</code></td></tr>
+  <tr><td><code>pgweb</code></td><td>8081</td><td>A web SQL client on the datastore</td></tr>
+  <tr><td><code>prometheus</code></td><td>9091</td><td>Scrapes the broker every 5 s</td></tr>
+  <tr><td><code>grafana</code></td><td>3000</td><td>Dashboards on Prometheus</td></tr>
+</table></div>
+<p>The nginx <code>/api/</code> location turns proxy buffering off and sets a 1-hour read timeout. Both matter for the Live page: with buffering on, SSE events would arrive in bursts, and nginx's default 60 s timeout would cut idle streams.</p>
+<div class="note"><p><code>init.sql</code> only runs when the database volume is empty. After changing it, recreate the volume (<code>docker compose down -v</code>, which deletes all data) or apply the change by hand.</p></div>
+
+<h2 id="local">Running locally</h2>
+<ol class="steps">
+  <li><p><strong>Start the database</strong>, for example with <code>docker compose up datastore</code>.</p></li>
+  <li><p><strong>Start the broker</strong> from <code>broker/</code>, pointing it at that database:</p>
+<pre><code>cd broker
+DATASTORE_HOST=localhost ./mvnw spring-boot:run
+
+<span class="c"># or build once and run the jar, here on other ports</span>
+./mvnw package -DskipTests
+DATASTORE_HOST=localhost java -jar target/broker-0.0.1-SNAPSHOT.jar \
+  --server.port=8082 --grpc.server.port=9092</code></pre></li>
+  <li><p><strong>Start the console</strong> in <code>ui/</code> with <code>npm run dev</code>. Vite proxies <code>/api</code> to the broker; set <code>BROKER_URL</code> if it is not on <code>http://localhost:8080</code>.</p></li>
+</ol>
+<div class="note"><p><code>mvn build</code> is not a Maven phase. Use <code>mvn package</code> (or <code>verify</code>, <code>install</code>). The protobuf plugin generates the gRPC stubs during <code>generate-sources</code>, so an IDE build needs one Maven build first.</p></div>
+
+<h2 id="config">Configuration</h2>
+<p>Everything is in <code>broker/src/main/resources/application.properties</code>. Spring also accepts each property on the command line, as <code>--name=value</code>.</p>
+<div class="table-scroll"><table>
+  <tr><th>Property</th><th>Environment variable</th><th>Default</th></tr>
+  <tr><td><code>main.datasource.host</code></td><td><code>DATASTORE_HOST</code></td><td><code>datastore</code></td></tr>
+  <tr><td><code>main.datasource.port</code></td><td><code>DATASTORE_PORT</code></td><td><code>5432</code></td></tr>
+  <tr><td><code>main.datasource.database</code></td><td><code>DATASTORE_DB</code></td><td><code>streamlite_metadata</code></td></tr>
+  <tr><td><code>main.datasource.username</code></td><td><code>DATASTORE_USER</code></td><td><code>postgres</code></td></tr>
+  <tr><td><code>main.datasource.password</code></td><td><code>DATASTORE_PASSWORD</code></td><td><code>password</code></td></tr>
+  <tr><td><code>server.port</code></td><td></td><td><code>8080</code></td></tr>
+  <tr><td><code>grpc.server.port</code></td><td></td><td><code>9090</code></td></tr>
+  <tr><td><code>streamgres.grpc.max-connection-age</code></td><td><code>GRPC_MAX_CONNECTION_AGE</code></td><td><code>1h</code>: after this, clients must reconnect and resend their secret. See <a href="consuming.html#auth">Consuming: Authentication</a></td></tr>
+  <tr><td><code>streamgres.grpc.max-connection-age-grace</code></td><td><code>GRPC_MAX_CONNECTION_AGE_GRACE</code></td><td><code>1m</code>: how long calls still open on an aged connection may run before they are cut off</td></tr>
+  <tr><td><code>streamgres.prometheus.url</code></td><td><code>PROMETHEUS_URL</code></td><td>blank: the console's Performance page says it is unavailable (compose sets <code>http://prometheus:9090</code>). The broker runs fixed per-tenant queries against it; browsers never reach Prometheus.</td></tr>
+  <tr><td><code>streamgres.prometheus.timeout</code></td><td><code>PROMETHEUS_TIMEOUT</code></td><td><code>5s</code>: per query; the page gives up after twice this</td></tr>
+  <tr><td><code>streamgres.auth.jwt-secret</code></td><td><code>AUTH_JWT_SECRET</code></td><td>blank: a random key per start, which signs everyone out on restart</td></tr>
+  <tr><td><code>streamgres.auth.session-hours</code></td><td><code>AUTH_SESSION_HOURS</code></td><td><code>12</code></td></tr>
+  <tr><td><code>streamgres.auth.admin-password</code></td><td><code>ADMIN_PASSWORD</code></td><td>blank: <code>ADMIN</code> cannot sign in (compose sets <code>admin123</code>)</td></tr>
+  <tr><td><code>streamgres.auth.grpc-required</code></td><td><code>GRPC_AUTH_REQUIRED</code></td><td><code>true</code>: gRPC calls without a client secret are rejected. <code>false</code> allows and logs them. See <a href="#auth">Authentication</a></td></tr>
+</table></div>
+<p><code>DatastoreConfiguration</code> builds its own Hikari pool from the <code>main.datasource.*</code> values: at most 10 connections, at least 2 idle, 30 s idle and connection timeouts. Because it defines the <code>DataSource</code> bean, Spring Boot's own one backs off, and JPA and the raw <code>JdbcTemplate</code> share this pool. Ten connections is the ceiling for all concurrent ingests, consumer reads and console queries together.</p>
+<div class="warn"><p>The JPA lines in the file (<code>jpa.hibernate:ddl-auto</code>, <code>jpa.properties…</code>) lack the <code>spring.</code> prefix, so Spring ignores them. The schema comes only from <code>init.sql</code>.</p></div>
+
+<h2 id="auth">Authentication</h2>
+<p>Each tenant has a console password and one <strong>client secret</strong>, generated at registration and regenerated on the console's <b>Account</b> page. Both are stored only as hashes in <code>app_user</code>: BCrypt for the password, SHA-256 for the secret, with a unique index on <code>client_secret_hash</code>.</p>
+<div class="table-scroll"><table>
+  <tr><th>Caller</th><th>Credential</th><th>Checked by</th><th>Endpoints</th></tr>
+  <tr><td>Console and API users</td><td>Session from <code>/auth/login</code> (<code>sg_session</code> cookie or <code>Authorization: Bearer</code>)</td><td><code>SessionAuthInterceptor</code></td><td>Every other <code>/user/{t}/**</code> endpoint, <code>/tenants</code>, <code>/auth/me</code>, <code>/auth/client-secret</code></td></tr>
+  <tr><td>Producers</td><td><code>X-Client-Secret</code> header (or the console session, for the Produce page)</td><td><code>ClientAuthInterceptor</code></td><td><code>/user/{t}/ingest/{topic}</code>, <code>/user/{t}/test</code></td></tr>
+  <tr><td>gRPC consumers</td><td><code>x-client-secret</code> metadata: the same secret</td><td><code>GrpcClientAuthInterceptor</code></td><td>Every <code>ConsumerStreamingService</code> call. Rules in <a href="consuming.html#auth">Consuming: Authentication</a></td></tr>
+  <tr><td>Producers with an RSA key</td><td>Signed request, below</td><td><code>ClientAuthInterceptor</code></td><td><code>/user/{t}/test</code> (requests without a body)</td></tr>
+</table></div>
+<p>gRPC calls without a secret are rejected with <code>UNAUTHENTICATED</code> by default. With <code>GRPC_AUTH_REQUIRED=false</code> (warn mode) they are allowed instead; each one logs a warning (per method, at most once a minute) and counts in <code>streamgres_grpc_auth_total{result="missing-allowed"}</code>.</p>
+<p>The secret is checked when a gRPC call opens, not on every message, so a stream opened before a secret was regenerated keeps working until it ends. <code>GRPC_MAX_CONNECTION_AGE</code> (default 1 hour, plus a 1 minute grace) caps how long that can be.</p>
+
+<h3 id="signing">Signed requests</h3>
+<p>A request can instead be signed with the private key of the tenant it names. The tenant's public key is <code>app_user.public_key_pem</code>.</p>
+
+<figure>
+<svg viewBox="0 0 860 330" role="img" aria-label="How a request signature is built and checked">
+  <defs><marker id="a-sg" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="head"/></marker></defs>
+  <text class="th" x="20" y="28">The client signs five fields joined by "|"</text>
+
+  <rect class="cell" x="20" y="48" width="96" height="40" rx="4"/><text class="tm mid" x="68" y="73">ADMIN</text>
+  <text class="ts mid" x="68" y="106">tenantId</text>
+  <text class="tb mid" x="126" y="73">|</text>
+  <rect class="cell" x="136" y="48" width="120" height="40" rx="4"/><text class="tm mid" x="196" y="73">1765223962</text>
+  <text class="ts mid" x="196" y="106">X-Timestamp</text>
+  <text class="tb mid" x="266" y="73">|</text>
+  <rect class="cell" x="276" y="48" width="64" height="40" rx="4"/><text class="tm mid" x="308" y="73">GET</text>
+  <text class="ts mid" x="308" y="106">method</text>
+  <text class="tb mid" x="350" y="73">|</text>
+  <rect class="cell" x="360" y="48" width="160" height="40" rx="4"/><text class="tm mid" x="440" y="73">/user/ADMIN/test</text>
+  <text class="ts mid" x="440" y="106">request URI</text>
+  <text class="tb mid" x="530" y="73">|</text>
+  <rect class="cell" x="540" y="48" width="300" height="40" rx="4"/><text class="tm mid" x="690" y="73">47DEQpj8HBSa+/TImW+5JCeuQeRkm5NM…</text>
+  <text class="ts mid" x="690" y="106">base64(sha256(body)); here, the empty body</text>
+
+  <rect class="acc" x="20" y="140" width="380" height="64" rx="8"/>
+  <text class="tb" x="34" y="164">client: SHA256withRSA, private key</text>
+  <text class="ts" x="34" y="184">base64 the signature → X-Signature header</text>
+  <path class="line" d="M210 116V140" marker-end="url(#a-sg)"/>
+
+  <rect class="good" x="460" y="140" width="380" height="64" rx="8"/>
+  <text class="tb" x="474" y="164">broker: rebuild the same string,</text>
+  <text class="ts" x="474" y="184">verify with app_user.public_key_pem</text>
+  <path class="line" d="M400 172H460" marker-end="url(#a-sg)"/>
+
+  <rect class="box" x="460" y="240" width="180" height="56" rx="8"/>
+  <text class="tb" x="474" y="264">match</text>
+  <text class="ts" x="474" y="282">request continues</text>
+  <rect class="badb" x="660" y="240" width="180" height="56" rx="8"/>
+  <text class="tb" x="674" y="264">mismatch or missing</text>
+  <text class="ts" x="674" y="282">401</text>
+  <path class="line" d="M550 204V240" marker-end="url(#a-sg)"/>
+  <path class="line" d="M750 204V240" marker-end="url(#a-sg)"/>
+  <text class="ts" x="20" y="240">Headers sent: X-Tenant-Id, X-Timestamp, X-Signature.</text>
+  <text class="ts" x="20" y="258">Changing any field, even the timestamp, breaks the signature.</text>
+</svg>
+</figure>
+
+<p>This recipe was run end to end against a broker. It makes a key pair, registers the public key for a tenant (<code>ADMIN</code> here), and signs a request:</p>
+<pre data-title="bash + openssl"><code><span class="c"># 1. a key pair for the tenant</span>
+openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out tenant.pem
+openssl pkey -in tenant.pem -pubout -out tenant.pub
+
+<span class="c"># 2. register the public key (psql, or pgweb on :8081)</span>
+psql -h localhost -U postgres -d streamlite_metadata \
+  -c "UPDATE app_user SET public_key_pem = '$(cat tenant.pub)' WHERE tenant_id = 'ADMIN'"
+
+<span class="c"># 3. sign and send</span>
+TENANT=ADMIN; TS=$(date +%s); METHOD=GET; URI=/user/ADMIN/test
+BODY_HASH=$(printf '' | openssl dgst -sha256 -binary | base64)      <span class="c"># hash of the request body</span>
+SIG=$(printf '%s|%s|%s|%s|%s' "$TENANT" "$TS" "$METHOD" "$URI" "$BODY_HASH" \
+      | openssl dgst -sha256 -sign tenant.pem | base64 | tr -d '\n')
+
+curl -i "http://localhost:8080$URI" \
+  -H "X-Tenant-Id: $TENANT" -H "X-Timestamp: $TS" -H "X-Signature: $SIG"</code></pre>
+<p>The outcome:</p>
+<div class="table-scroll"><table>
+  <tr><th>Request</th><th>Status</th><th>Why</th></tr>
+  <tr><td>Signed as above</td><td>200</td><td><code>{"client":"ADMIN","message":"Authorized!"}</code></td></tr>
+  <tr><td>Same signature, <code>X-Timestamp: 1</code></td><td>401</td><td><code>Invalid signature</code>: the signed string no longer matches</td></tr>
+  <tr><td>No headers</td><td>401</td><td><code>Missing credentials: send the X-Client-Secret header</code></td></tr>
+  <tr><td>Unknown tenant</td><td>401</td><td><code>Invalid signature</code>, the same answer as a bad signature</td></tr>
+</table></div>
+
+<div class="bug">
+<ul>
+  <li><strong>The timestamp is never checked</strong> against the clock, so a captured request can be replayed forever.</li>
+  <li><strong>Nothing is encrypted.</strong> REST (8080) and gRPC (9090) are plain text, so client secrets, session tokens and signatures cross the network readable. Put a TLS-terminating proxy in front before exposing the broker.</li>
+</ul>
+</div>
+
+<h2 id="openapi">API docs</h2>
+<p>springdoc generates the REST contract from the controller annotations:</p>
+<ul>
+  <li><a href="http://localhost:8080/swagger-ui.html">/swagger-ui.html</a>: interactive Swagger UI, where you can try every endpoint;</li>
+  <li><code>/v3/api-docs</code> (JSON) and <code>/v3/api-docs.yaml</code>;</li>
+  <li><code>broker/openapi.yaml</code>: a checked-in copy, to diff in review. Regenerate it after changing an endpoint:
+    <pre><code>curl -s localhost:8080/v3/api-docs.yaml &gt; broker/openapi.yaml</code></pre></li>
+</ul>
+<p>The gRPC API is not in the spec; its contract is the <code>.proto</code> file.</p>
+
+<h2 id="metrics">Metrics</h2>
+<p>The actuator exposes <code>health</code>, <code>info</code>, <code>metrics</code> and <code>prometheus</code>. Prometheus scrapes <code>/actuator/prometheus</code>. Besides the JVM, Hikari, HTTP (with p50, p90, p95 and p99 for <code>http.server.requests</code>) and gRPC (<code>grpc_server_call_duration_seconds</code>, by method and status) metrics, the broker adds three counters:</p>
+<div class="table-scroll"><table>
+  <tr><th>Prometheus name</th><th>Tags</th><th>Grows by</th></tr>
+  <tr><td><code>streamgres_messages_ingested_total</code></td><td><code>user</code>, <code>topic</code></td><td>The batch size, after a successful ingest</td></tr>
+  <tr><td><code>streamgres_messages_delivered_total</code></td><td><code>user</code>, <code>topic</code>, <code>consumer_group</code></td><td>The messages sent by each non-empty <code>listen</code> response</td></tr>
+  <tr><td><code>streamgres_ingest_duration_seconds</code> (histogram)</td><td><code>user</code>, <code>topic</code>, <code>outcome</code></td><td>One per produce request, timed from the controller to the committed write; <code>outcome</code> is <code>success</code> or <code>failure</code> (rejected batch, unknown topic, failed write). A failure is labelled <code>topic="none"</code> until that topic has had a successful produce, so made-up topic names add no series</td></tr>
+  <tr><td><code>streamgres_consumer_read_duration_seconds</code> (histogram)</td><td><code>user</code>, <code>topic</code></td><td>One per <code>listen</code> heartbeat that reads: the time to read its batch</td></tr>
+  <tr><td><code>streamgres_consumer_refused_total</code></td><td><code>user</code>, <code>topic</code> (<code>none</code> when the session is unknown), <code>reason</code></td><td>One per consumer call turned away: <code>listen_unknown_session</code>, <code>read_failed</code>, <code>ack_refused</code>, <code>pulse_refused</code>. Created at zero when a tenant first produces or joins, so the first one is counted</td></tr>
+  <tr><td><code>streamgres_grpc_auth_total</code></td><td><code>method</code>, <code>result</code></td><td>One per gRPC consumer call: <code>ok</code> (valid secret, even if the call is then denied for naming another tenant), <code>invalid</code>, <code>missing-allowed</code> or <code>missing-rejected</code></td></tr>
+</table></div>
+<pre data-title="curl -s localhost:8080/actuator/prometheus | grep ^streamgres"><code><span class="out">streamgres_messages_delivered_total{consumer_group="billing",topic="orders",user="ADMIN"} 66.0
+streamgres_messages_ingested_total{topic="orders",user="ADMIN"} 4.0</span></code></pre>
+<p>Delivered counts redeliveries too, so delivered above ingested is normal with at-least-once delivery. A ratio that keeps climbing means a consumer is reading without acking (here, a live consumer with <code>autoAck=false</code>).</p>
+<p>Useful queries for Grafana (Prometheus on :9091):</p>
+<pre data-title="promql"><code><span class="c"># messages produced per second, per topic</span>
+sum by (topic) (rate(streamgres_messages_ingested_total[1m]))
+
+<span class="c"># deliveries per produced message, per group: about 1 when healthy</span>
+sum by (topic, consumer_group) (rate(streamgres_messages_delivered_total[5m]))
+  / on (topic) group_left sum by (topic) (rate(streamgres_messages_ingested_total[5m]))
+
+<span class="c"># database pool pressure: all 10 connections busy means requests are queueing</span>
+hikaricp_connections_active / hikaricp_connections_max
+
+<span class="c"># slowest REST endpoints, p95</span>
+histogram_quantile(0.95, sum by (le, uri) (rate(http_server_requests_seconds_bucket[5m])))</code></pre>
+<p>It also publishes gauges for the state the console shows. <code>StreamMetricsCollector</code> recomputes them every 15 s (<code>METRICS_REFRESH_SECONDS</code>) through the same code as the console, so a scrape never queries the database. A deleted topic or group drops out at the next refresh.</p>
+<div class="table-scroll"><table>
+  <tr><th>Prometheus name</th><th>Tags</th><th>Value</th></tr>
+  <tr><td><code>streamgres_consumer_lag_messages</code></td><td><code>user</code>, <code>topic</code>, <code>consumer_group</code>, <code>partition</code></td><td>Latest offset minus committed offset</td></tr>
+  <tr><td><code>streamgres_consumer_group_lag_messages</code></td><td><code>user</code>, <code>topic</code>, <code>consumer_group</code></td><td>The same, summed over the group</td></tr>
+  <tr><td><code>streamgres_consumer_group_members</code></td><td><code>user</code>, <code>topic</code>, <code>consumer_group</code></td><td>Live instances holding partitions</td></tr>
+  <tr><td><code>streamgres_consumer_group_rebalancing</code></td><td><code>user</code>, <code>topic</code>, <code>consumer_group</code></td><td>1 while rebalancing, else 0</td></tr>
+  <tr><td><code>streamgres_topic_messages</code>, <code>…_size_bytes</code>, <code>…_partitions</code></td><td><code>user</code>, <code>topic</code></td><td>Messages stored, hypertable size, partition count</td></tr>
+  <tr><td><code>streamgres_sessions_live</code></td><td><code>user</code></td><td>Assignments with a recent heartbeat</td></tr>
+  <tr><td><code>streamgres_metrics_refresh_seconds</code></td><td></td><td>Time taken by each refresh</td></tr>
+</table></div>
+<div class="note"><p>Like the console, members and sessions only cover consumers connected to this broker instance.</p></div>
+
+<h3 id="dashboards">Grafana dashboards</h3>
+<p>Grafana on :3000 is provisioned from <code>grafana/</code> in the repository: the Prometheus data source and five dashboards in a <em>Streamgres</em> folder (Overview, Throughput, Consumer lag, Security and Broker runtime). Dashboards loaded from files cannot be saved in Grafana; export the JSON and replace the file instead. Prometheus history (30 days) and Grafana's own data are kept in the <code>prometheus_data</code> and <code>grafana_data</code> volumes.</p>
+
+<h2 id="sql">Useful SQL</h2>
+<pre data-title="psql"><code><span class="c">-- every topic with its partition count</span>
+SELECT u.tenant_id, t.topic_name, t.partitions, t.cleanup_policy
+FROM topic_metadata t JOIN app_user u ON u.id = t.user_id;
+
+<span class="c">-- committed offsets of every group</span>
+SELECT t.topic_name, c.name AS grp, c.partition_id, c.partition_offset, c.updated_at
+FROM consumer_metadata c JOIN topic_metadata t ON t.id = c.topic_id
+ORDER BY 1, 2, 3;
+
+<span class="c">-- size of every partition table</span>
+SELECT hypertable_schema, hypertable_name,
+       pg_size_pretty(hypertable_size(format('%I.%I', hypertable_schema, hypertable_name)::regclass))
+FROM timescaledb_information.hypertables ORDER BY 1, 2;
+
+<span class="c">-- old data that retention should have dropped (see Known issues)</span>
+<span class="c">-- after SET search_path to the tenant's schema (see Topics and storage)</span>
+SELECT count(*) FROM orders_partition_0 WHERE timestamp &lt; now() - interval '168 hours';</code></pre>
+
+<div class="pager">
+  <a href="platform.html"><small>Previous</small>← Console and live consumer</a>
+  <a class="next" href="known-issues.html"><small>Next</small>Known issues →</a>
+</div>
+</main>
+<nav class="toc" aria-label="On this page" hidden></nav>
+</div>
+</body>
+</html>

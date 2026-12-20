@@ -3,6 +3,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { api, CreateTopicRequest, curl, paths } from '../lib/api'
 import { useApp } from '../lib/app'
 import { CurlPreview, ErrorNotice, Modal } from './ui'
+import { Select } from './Select'
 
 const NAME = /^[a-zA-Z0-9_]+$/
 
@@ -81,26 +82,29 @@ export default function CreateTopicModal({ onClose, onCreated }: { onClose: () =
           <input type="number" min={1} max={720} value={retention} onChange={(e) => setRetention(Number(e.target.value))} />
           <span className="hint">Up to 720 hours (30 days).</span>
         </label>
-        <label className="field">
-          <span>Cleanup policy</span>
-          <select value={cleanup} onChange={(e) => setCleanup(e.target.value as 'delete' | 'compact')}>
-            <option value="delete">delete: drop data when the topic is deleted</option>
-            <option value="compact">compact: keep data, archive the topic</option>
-          </select>
-        </label>
-        <label className="field">
-          <span>Type</span>
-          <select value="classic" disabled>
-            <option value="classic">classic</option>
-          </select>
+        <div className="field">
+          <span id="ct-cleanup">Cleanup policy</span>
+          <Select labelledBy="ct-cleanup" value={cleanup} onChange={setCleanup}
+            options={[
+              { value: 'delete', label: 'delete', meta: 'Drop data when the topic is deleted' },
+              { value: 'compact', label: 'compact', meta: 'Keep data, archive the topic' },
+            ]} />
+        </div>
+        <div className="field">
+          <span id="ct-type">Type</span>
+          <Select labelledBy="ct-type" value="classic" disabled onChange={() => {}}
+            options={[{ value: 'classic', label: 'classic' }]} />
           <span className="hint">Priority topics are not available yet.</span>
-        </label>
-        <label className="field">
-          <span>Environment</span>
-          <select value={environment} onChange={(e) => setEnvironment(e.target.value as 'dev' | 'staging' | 'prod')}>
-            <option>dev</option><option>staging</option><option>prod</option>
-          </select>
-        </label>
+        </div>
+        <div className="field">
+          <span id="ct-env">Environment</span>
+          <Select labelledBy="ct-env" value={environment} onChange={setEnvironment}
+            options={[
+              { value: 'dev', label: 'dev', meta: 'Development' },
+              { value: 'staging', label: 'staging', meta: 'Pre-production testing' },
+              { value: 'prod', label: 'prod', meta: 'Production' },
+            ]} />
+        </div>
         <label className="field">
           <span>Create consumer group</span>
           <input placeholder="Leave empty to skip" value={createGroup} onChange={(e) => setCreateGroup(e.target.value)} />

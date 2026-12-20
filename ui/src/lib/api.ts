@@ -21,6 +21,35 @@ export interface TopicMetadata {
   updatedAt?: string
 }
 
+/** [epoch seconds, value] */
+export type SeriesPoint = [number, number]
+export type PerfRange = '15m' | '1h' | '6h' | '24h'
+
+export interface RefusalStat { key: string; label: string; total: number; points: SeriesPoint[] }
+
+export interface BrokerHealth {
+  cpu: SeriesPoint[]; cores: number
+  heapUsed: SeriesPoint[]; heapMax: number
+  dbActive: SeriesPoint[]; dbMax: number; dbPending: number; acquireMs: number
+  grpcOpen: SeriesPoint[]
+}
+
+/** The Performance page, read by the broker from Prometheus. Latencies in ms; broker only for ADMIN. */
+export interface Performance {
+  range: PerfRange
+  stepSeconds: number
+  available: boolean
+  message: string | null
+  /** The topic the series are narrowed to; null for all topics */
+  topic: string | null
+  produced: SeriesPoint[]; delivered: SeriesPoint[]; lag: SeriesPoint[]
+  ingestP50: SeriesPoint[]; ingestP95: SeriesPoint[]; ingestP99: SeriesPoint[]
+  readP50: SeriesPoint[]; readP95: SeriesPoint[]; readP99: SeriesPoint[]
+  producedTotal: number; producedPrevious: number
+  errors: RefusalStat[]
+  broker: BrokerHealth | null
+}
+
 export interface TopicSummary {
   name: string
   type: string
@@ -129,6 +158,16 @@ export interface ProduceMessage {
   headers?: Record<string, string>
 }
 
+export interface Me {
+  tenantId: string
+  createdAt: string | null
+  clientSecretCreatedAt: string | null
+  hasPublicKey: boolean
+}
+
+/** Fired on window when the broker answers 401: the session is missing or has expired. */
+export const UNAUTHORIZED_EVENT = 'sg:unauthorized'
+
 export class ApiError extends Error {
   constructor(public status: number, message: string) {
     super(message)
@@ -137,6 +176,7 @@ export class ApiError extends Error {
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(API + path, {
+    credentials: 'same-origin',
     ...init,
     headers: init?.body ? { 'Content-Type': 'application/json', ...init?.headers } : init?.headers,
   })
@@ -149,6 +189,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     } catch {
       /* plain-text error from the broker */
     }
+    if (res.status === 401 && !path.startsWith('/auth/')) window.dispatchEvent(new Event(UNAUTHORIZED_EVENT))
     throw new ApiError(res.status, message)
   }
   if (!text) return undefined as T
@@ -163,10 +204,23 @@ const u = (user: string) => `/user/${encodeURIComponent(user)}`
 const t = (user: string, topic: string) => `${u(user)}/topic/${encodeURIComponent(topic)}`
 
 export const api = {
+  me: () => request<Me>('/auth/me'),
+  login: (tenantId: string, password: string) =>
+    request<{ tenantId: string }>('/auth/login', { method: 'POST', body: JSON.stringify({ tenantId, password }) }),
+  register: (tenantId: string, password: string, publicKeyPem?: string) =>
+    request<{ tenantId: string; clientSecret: string }>('/auth/register', {
+      method: 'POST',
+      body: JSON.stringify({ tenantId, password, publicKeyPem: publicKeyPem || undefined }),
+    }),
+  logout: () => request<void>('/auth/logout', { method: 'POST' }),
+  rotateClientSecret: () => request<{ clientSecret: string; createdAt: string }>('/auth/client-secret', { method: 'POST' }),
+
   health: () => request<{ status: string }>('/actuator/health'),
   tenants: () => request<string[]>('/tenants'),
   overview: (user: string) => request<Overview>(`${u(user)}/overview`),
   sessions: (user: string) => request<LiveSession[]>(`${u(user)}/sessions`),
+  performance: (user: string, range: PerfRange, topic?: string) =>
+    request<Performance>(`${u(user)}/performance?range=${range}${topic ? `&topic=${encodeURIComponent(topic)}` : ''}`),
 
   topic: (user: string, topic: string) => request<TopicMetadata>(t(user, topic)),
   topicStats: (user: string, topic: string) => request<TopicStats>(`${t(user, topic)}/stats`),
@@ -206,10 +260,16 @@ export const api = {
     request<{ stopped: boolean }>(`${u(user)}/live/${encodeURIComponent(instanceId)}/stop`, { method: 'POST' }),
 }
 
-/** A copy-pasteable curl for the same call, pointed at the broker directly. */
+/**
+ * A copy-pasteable curl for the same call, pointed at the broker directly. Ingestion authenticates
+ * with the tenant's client secret; everything else with a session token from /auth/login.
+ */
 export function curl(method: string, path: string, body?: unknown): string {
   const base = 'http://localhost:8080'
   let cmd = `curl -X ${method} '${base}${path}'`
+  cmd += path.includes('/ingest/')
+    ? ` \\\n  -H "X-Client-Secret: $STREAMGRES_CLIENT_SECRET"`
+    : ` \\\n  -H "Authorization: Bearer $STREAMGRES_TOKEN"`
   if (body !== undefined) {
     cmd += ` \\\n  -H 'Content-Type: application/json' \\\n  -d '${JSON.stringify(body, null, 2).replace(/'/g, "'\\''")}'`
   }

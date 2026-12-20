@@ -9,6 +9,7 @@ import com.streamlite.broker.topic.exception.TopicInvalidException;
 import com.streamlite.broker.topic.exception.TopicNotFoundException;
 import com.streamlite.broker.user.exception.UserNotFoundException;
 import io.swagger.v3.oas.annotations.Operation;
+import lombok.extern.slf4j.Slf4j;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.media.Content;
 import io.swagger.v3.oas.annotations.media.ExampleObject;
@@ -27,19 +28,24 @@ import java.util.Map;
  * API used by the Streamgres web UI. Everything here reads state, except offset resets
  * and the live (browser) consumer.
  *
- * These endpoints are not covered by {@link com.streamlite.broker.auth.ClientAuthInterceptor}.
+ * Every endpoint here needs a console session for the tenant in the path
+ * ({@link com.streamlite.broker.auth.SessionAuthInterceptor}): 401 without one, 403 for another tenant.
  * Errors are returned as {@code {"error": message}}: 404 for an unknown tenant, topic or
  * consumer group, 409 for a conflicting offset reset, 400 for invalid input.
  */
+@Slf4j
 @RestController
 public class PlatformController {
 
     private final PlatformService platformService;
     private final LiveConsumerService liveConsumerService;
+    private final PerformanceService performanceService;
 
-    public PlatformController(PlatformService platformService, LiveConsumerService liveConsumerService) {
+    public PlatformController(PlatformService platformService, LiveConsumerService liveConsumerService,
+                              PerformanceService performanceService) {
         this.platformService = platformService;
         this.liveConsumerService = liveConsumerService;
+        this.performanceService = performanceService;
     }
 
     /** Lists every registered tenant id, sorted. */
@@ -60,6 +66,30 @@ public class PlatformController {
     @GetMapping("/user/{tenantId}/overview")
     public Overview overview(@Parameter(description = "Tenant id") @PathVariable String tenantId) {
         return platformService.overview(tenantId);
+    }
+
+    /**
+     * The tenant's throughput, latency, lag and refused calls over a time range, read from Prometheus.
+     * The ADMIN tenant also gets whole-broker health. Answers {@code available = false} when Prometheus is
+     * not configured or does not answer. {@code topic} narrows the series to one topic. 400 for an unknown
+     * range, 404 for an unknown tenant or topic.
+     */
+    @Operation(tags = OpenApiConfiguration.TAG_PLATFORM, summary = "Performance",
+            description = "Throughput, latency percentiles, consumer lag and refused calls for the tenant, from Prometheus. "
+                    + "The ADMIN tenant also gets whole-broker health. `available = false` when Prometheus is not configured or not answering.")
+    @ApiResponse(responseCode = "200", description = "Performance series")
+    @ApiResponse(responseCode = "400", description = "Unknown range", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorResponse.class)))
+    @ApiResponse(responseCode = "404", description = "Unknown tenant", content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorResponse.class)))
+    @GetMapping("/user/{tenantId}/performance")
+    public Performance performance(
+            @Parameter(description = "Tenant id") @PathVariable String tenantId,
+            @Parameter(description = "Time range: 15m, 1h, 6h or 24h", schema = @Schema(defaultValue = "1h", allowableValues = {"15m", "1h", "6h", "24h"}))
+            @RequestParam(defaultValue = "1h") String range,
+            @Parameter(description = "Only this topic; omit for all of the tenant's topics") @RequestParam(required = false) String topic) {
+        var user = platformService.user(tenantId);
+        if (topic != null && !topic.isBlank())
+            platformService.topic(user, topic);   // 404 for a topic the tenant does not own
+        return performanceService.performance(tenantId, range, topic);
     }
 
     /**
@@ -236,8 +266,8 @@ public class PlatformController {
     /**
      * Commits an offset for a live consumer running with {@code autoAck=false}.
      * Returns {@code {"connected": false}} if the session is gone or no longer owns that
-     * partition, signalling the UI that a rebalance happened. The {@code tenantId} is not checked
-     * against the session.
+     * partition, signalling the UI that a rebalance happened. A session of another tenant is
+     * treated as gone.
      */
     @Operation(summary = "Acknowledge a live message", tags = OpenApiConfiguration.TAG_LIVE,
             description = """
@@ -247,7 +277,7 @@ public class PlatformController {
             content = @Content(mediaType = "application/json", examples = @ExampleObject(value = "{\"connected\": true}")))
     @PostMapping("/user/{tenantId}/live/ack")
     public Map<String, Object> liveAck(@Parameter(description = "Tenant id") @PathVariable String tenantId, @RequestBody LiveAckRequest request) {
-        boolean connected = liveConsumerService.ack(request.session(), request.partition(), request.offset());
+        boolean connected = liveConsumerService.ack(tenantId, request.session(), request.partition(), request.offset());
         return Map.of("connected", connected);
     }
 
@@ -281,8 +311,18 @@ public class PlatformController {
     }
 
     /** Maps invalid topic names, partitions, positions or offsets to 400. */
-    @ExceptionHandler({TopicInvalidException.class, IllegalArgumentException.class})
-    public ResponseEntity<Map<String, String>> badRequest(RuntimeException e) {
+    @ExceptionHandler(TopicInvalidException.class)
+    public ResponseEntity<Map<String, String>> badRequest(TopicInvalidException e) {
         return ResponseEntity.badRequest().body(Map.of("error", e.getMessage()));
+    }
+
+    /**
+     * Maps other invalid arguments to 400. These come from libraries, not from the broker's own checks,
+     * so their message is only logged.
+     */
+    @ExceptionHandler(IllegalArgumentException.class)
+    public ResponseEntity<Map<String, String>> badArgument(IllegalArgumentException e) {
+        log.warn("Rejected console request: {}", e.toString());
+        return ResponseEntity.badRequest().body(Map.of("error", "Invalid request"));
     }
 }

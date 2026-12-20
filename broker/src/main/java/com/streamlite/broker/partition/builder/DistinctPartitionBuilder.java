@@ -1,7 +1,6 @@
 package com.streamlite.broker.partition.builder;
 
 import java.util.ArrayList;
-import java.util.HashMap;
 
 /**
  * Builds partitions for the distinct (latest value per key) topic type.
@@ -16,17 +15,15 @@ public class DistinctPartitionBuilder extends BasePartitionBuilder {
     /**
      * Prepares the DDL for {@code count} partitions; nothing runs until {@link #build}.
      *
-     * @param retention hours; passed to a one-off {@code drop_chunks} call at creation time
+     * @param tablePrefix schema-qualified topic name ({@link com.streamlite.broker.partition.PartitionTables#prefix})
+     * @param retention hours; chunks older than this are dropped by a TimescaleDB retention policy
      */
-    public DistinctPartitionBuilder(String topicName, Integer count, Integer retention) {
-
-        builderQueries = new HashMap<>();
-        rollbackQueries = new HashMap<>();
+    public DistinctPartitionBuilder(String tablePrefix, Integer count, Integer retention) {
 
         for(int partition=0; partition<count; ++partition) {
-            String partitionName = topicName + "_" + "partition" + "_" + partition;
+            String partitionName = tablePrefix + "_" + "partition" + "_" + partition;
             String tableQuery = String.format("""
-                    CREATE TABLE IF NOT EXISTS %s (
+                    CREATE TABLE %s (
                         msg_offset      BIGSERIAL NOT NULL,
                         timestamp       TIMESTAMPTZ NOT NULL,
                         msg_key         BYTEA,
@@ -46,7 +43,7 @@ public class DistinctPartitionBuilder extends BasePartitionBuilder {
                     SELECT create_hypertable('%s', 'timestamp');
                 """, partitionName);
             String retentionQuery = String.format("""
-                    SELECT drop_chunks('%s', INTERVAL '%d hours');
+                    SELECT add_retention_policy('%s', INTERVAL '%d hours');
                 """, partitionName, retention);
 
             builderQueries.put(partition, new ArrayList<>());
@@ -55,13 +52,6 @@ public class DistinctPartitionBuilder extends BasePartitionBuilder {
             builderQueries.get(partition).add(msgKeyIndexQuery);
             builderQueries.get(partition).add(hyperTableQuery);
             builderQueries.get(partition).add(retentionQuery);
-        }
-
-        for (int partition=0; partition<count; ++partition) {
-            String partitionName = topicName + "_" + "partition" + "_" + partition;
-            String tableDropQuery = String.format("DROP TABLE IF EXISTS %s;", partitionName);
-            rollbackQueries.put(partition, new ArrayList<>());
-            rollbackQueries.get(partition).add(tableDropQuery);
         }
 
     }

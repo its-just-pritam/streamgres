@@ -1,15 +1,25 @@
 import { ReactNode, useEffect, useState } from 'react'
-import { IconAlert, IconCheck, IconCopy, IconTerminal, IconX } from './icons'
+import { IconAlert, IconCheck, IconCopy, IconInfo, IconTerminal, IconX } from './icons'
 
-export function Card({ title, subtitle, actions, children, pad = true }: {
-  title?: ReactNode; subtitle?: ReactNode; actions?: ReactNode; children: ReactNode; pad?: boolean
+/** Small (i) button that reveals a description on hover or keyboard focus. */
+export function InfoTip({ children }: { children: ReactNode }) {
+  return (
+    <span className="infotip">
+      <button type="button" className="infotip-btn" aria-label="More info"><IconInfo size={13} /></button>
+      <span role="tooltip" className="infotip-body">{children}</span>
+    </span>
+  )
+}
+
+export function Card({ title, subtitle, info, actions, children, pad = true }: {
+  title?: ReactNode; subtitle?: ReactNode; info?: ReactNode; actions?: ReactNode; children: ReactNode; pad?: boolean
 }) {
   return (
     <section className="card">
       {(title || actions) && (
         <div className="card-head">
           <div>
-            {title && <h2>{title}</h2>}
+            {title && <h2 className="title-row">{title}{info && <InfoTip>{info}</InfoTip>}</h2>}
             {subtitle && <p>{subtitle}</p>}
           </div>
           <div className="spacer" />
@@ -21,13 +31,66 @@ export function Card({ title, subtitle, actions, children, pad = true }: {
   )
 }
 
-export function StatTile({ label, value, note }: { label: string; value: ReactNode; note?: ReactNode }) {
+export function StatTile({ label, value, note, info, badge, visual }: {
+  label: string; value: ReactNode; note?: ReactNode; info?: ReactNode
+  /** Shown beside the value, e.g. a status badge */
+  badge?: ReactNode
+  /** Small graphic under the value showing what the number is made of */
+  visual?: ReactNode
+}) {
   return (
     <div className="card tile">
-      <div className="tile-label">{label}</div>
-      <div className="tile-value">{value}</div>
+      <div className="tile-label title-row">{label}{info && <InfoTip>{info}</InfoTip>}</div>
+      <div className="tile-value-row">
+        <div className="tile-value">{value}</div>
+        {badge}
+      </div>
+      {visual && <div className="tile-visual">{visual}</div>}
       {note && <div className="tile-note">{note}</div>}
     </div>
+  )
+}
+
+/** Proportional segments (e.g. messages per partition) with a short label row underneath. */
+export function Segments({ items, max = 4, format, caption }: {
+  items: { label: string; value: number }[]; max?: number; format?: (n: number) => string
+  /** Replaces the per-segment labels when they would not fit */
+  caption?: ReactNode
+}) {
+  const nonZero = items.filter((i) => i.value > 0)
+  if (!nonZero.length) return <div className="seg-bar"><span style={{ flex: 1, opacity: 0.25 }} /></div>
+  const sorted = [...nonZero].sort((a, b) => b.value - a.value)
+  const labelled = new Set(sorted.slice(0, max).map((i) => i.label))
+  const top = Math.max(...nonZero.map((i) => i.value))
+  const rest = nonZero.filter((i) => !labelled.has(i.label)).reduce((a, i) => a + i.value, 0)
+  const fmt = format ?? ((n: number) => (n < 10_000 ? n.toLocaleString() : new Intl.NumberFormat(undefined, { notation: 'compact', maximumFractionDigits: 1 }).format(n)))
+  return (
+    <>
+      <div className="seg-bar" aria-hidden>
+        {nonZero.map((i) => (
+          <span key={i.label} title={`${i.label}: ${i.value.toLocaleString()}`} style={{ flex: i.value, opacity: 0.45 + 0.55 * (i.value / top) }} />
+        ))}
+      </div>
+      <div className="seg-labels">
+        {caption ? <span>{caption}</span> : <>
+        {nonZero.filter((i) => labelled.has(i.label)).map((i) => <span key={i.label}>{i.label} · {fmt(i.value)}</span>)}
+        {rest > 0 && <span>Other · {fmt(rest)}</span>}
+        </>}
+      </div>
+    </>
+  )
+}
+
+/** Thin progress bar with a caption, e.g. "11 of 11 acknowledged". */
+export function Progress({ value, caption, tone = 'accent' }: { value: number; caption: ReactNode; tone?: 'accent' | 'good' | 'warning' }) {
+  const pct = Math.max(0, Math.min(1, value)) * 100
+  return (
+    <>
+      <div className="progress" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(pct)}>
+        <span className={tone} style={{ width: `${pct}%` }} />
+      </div>
+      <div className="seg-labels"><span>{caption}</span></div>
+    </>
   )
 }
 

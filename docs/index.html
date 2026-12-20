@@ -1,0 +1,309 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Overview · Streamgres documentation</title>
+<link rel="icon" href="assets/logo.png">
+<link rel="stylesheet" href="assets/style.css">
+<script src="assets/theme.js"></script>
+<script src="assets/toc.js" defer></script>
+</head>
+<body>
+<header class="topbar"><div class="topbar-inner"><a class="topbar-brand" href="/"><img src="assets/logo.png" width="28" height="28" alt="">Streamgres</a><nav class="topbar-links" aria-label="Site"><a href="/#features">Features</a><a href="index.html" aria-current="page">Docs</a></nav><button class="topbar-theme" type="button" aria-label="Switch theme"></button></div></header>
+<div class="layout">
+<!--NAV:index--><aside class="sidebar"><a class="guide-title" href="index.html">Documentation</a><nav><ol><li><a href="index.html" class="current">Overview</a><ol><li><a href="#what">What Streamgres is</a></li><li><a href="#architecture">Architecture</a></li><li><a href="#concepts">Core concepts in one picture</a></li><li><a href="#tour">A five-minute tour</a></li><li><a href="#reading">How to read this guide</a></li></ol></li><li><a href="storage.html">Topics and storage</a></li><li><a href="producing.html">Producing</a></li><li><a href="consuming.html">Consuming over gRPC</a></li><li><a href="platform.html">Console and live consumer</a></li><li><a href="operations.html">Operations</a></li><li><a href="known-issues.html">Known issues</a></li><li><a href="roadmap.html">Roadmap: distributed</a></li><li><a href="reference.html">API reference</a></li></ol></nav></aside><!--/NAV-->
+<main>
+
+<h1>Streamgres documentation</h1>
+<p class="lede">How the broker stores, routes and delivers messages, explained with pictures and with real requests you can run. Written for anyone who uses, operates or changes the backend.</p>
+
+<div class="cards">
+  <a class="card" href="storage.html"><b>Topics and storage</b><span>How a topic becomes a set of TimescaleDB tables.</span></a>
+  <a class="card" href="producing.html"><b>Producing</b><span>One REST call, one transaction, and how a key picks its partition.</span></a>
+  <a class="card" href="consuming.html"><b>Consuming over gRPC</b><span>Groups, sessions, rebalancing and offsets: the heart of the broker.</span></a>
+  <a class="card" href="platform.html"><b>Console and live consumer</b><span>The read API behind the web console, and consuming from a browser over SSE.</span></a>
+  <a class="card" href="operations.html"><b>Operations</b><span>Running, configuring, signing requests and metrics.</span></a>
+  <a class="card" href="known-issues.html"><b>Known issues</b><span>What is broken or surprising today, ranked.</span></a>
+  <a class="card" href="roadmap.html"><b>Roadmap: distributed</b><span>The plan for running several brokers behind one address.</span></a>
+</div>
+
+<h2 id="what">What Streamgres is</h2>
+<p>Streamgres is a small event-streaming broker in the spirit of Kafka, built on PostgreSQL with the TimescaleDB extension. Instead of log files on disk, every <em>partition</em> of a topic is a database table. Producers append rows over REST, and consumers read them in order over gRPC, as members of a <em>consumer group</em> that remembers how far it has read.</p>
+<p>The trade-off is deliberate: you give up Kafka's raw throughput, and in return you get a broker that is one Spring Boot process plus one Postgres database, where every message and every offset can be inspected with SQL.</p>
+
+<div class="table-scroll"><table>
+  <tr><th>Concern</th><th>How Streamgres does it</th><th>Read more</th></tr>
+  <tr><td>Storage</td><td>A TimescaleDB hypertable per partition, offsets from a <code>BIGSERIAL</code></td><td><a href="storage.html">Topics and storage</a></td></tr>
+  <tr><td>Writes</td><td><code>POST /user/{tenant}/ingest/{topic}</code>, a JSON array, one transaction</td><td><a href="producing.html">Producing</a></td></tr>
+  <tr><td>Reads</td><td>gRPC <code>ConsumerStreamingService</code>: pull a batch of messages per heartbeat (10 by default, up to 100)</td><td><a href="consuming.html">Consuming</a></td></tr>
+  <tr><td>Group membership</td><td>In-memory sessions, one per partition, rebalanced on every join</td><td><a href="consuming.html#rebalancing">Rebalancing</a></td></tr>
+  <tr><td>Progress</td><td>A committed offset per group and partition, in <code>consumer_metadata</code></td><td><a href="consuming.html#offsets">Offsets</a></td></tr>
+  <tr><td>Delivery guarantee</td><td>At-least-once: a message is re-sent until it is acknowledged</td><td><a href="consuming.html#offsets">Offsets</a></td></tr>
+  <tr><td>Tenancy</td><td>Every URL starts with <code>/user/{tenantId}</code>; the seeded tenant is <code>ADMIN</code></td><td><a href="storage.html#metadata">Metadata tables</a></td></tr>
+</table></div>
+
+<h2 id="architecture">Architecture</h2>
+<p>One broker process serves two protocols. REST on port 8080 handles everything that is not a consumer read: producing, managing topics and groups, and the web console. gRPC on port 9090 serves consumers. Both talk to the same TimescaleDB database.</p>
+
+<figure>
+<svg viewBox="0 0 860 500" role="img" aria-label="Producers and the console use REST, consumers use gRPC, both reach TimescaleDB">
+  <defs><marker id="a-arch" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="head"/></marker></defs>
+
+  <!-- clients -->
+  <rect class="box" x="20" y="40" width="180" height="72" rx="8"/>
+  <text class="tb" x="34" y="64">Producers</text>
+  <text class="ts" x="34" y="82">any HTTP client</text>
+  <text class="tms" x="34" y="100">POST …/ingest/{topic}</text>
+
+  <rect class="box" x="20" y="150" width="180" height="80" rx="8"/>
+  <text class="tb" x="34" y="174">Web console</text>
+  <text class="ts" x="34" y="192">React UI on :3001</text>
+  <text class="ts" x="34" y="210">nginx proxies /api → :8080</text>
+
+  <rect class="box" x="20" y="286" width="180" height="80" rx="8"/>
+  <text class="tb" x="34" y="310">Consumer apps</text>
+  <text class="ts" x="34" y="328">gRPC clients</text>
+  <text class="ts" x="34" y="346">join · listen · ack · pulse</text>
+
+  <!-- broker -->
+  <rect class="zone" x="250" y="16" width="370" height="384" rx="10"/>
+  <text class="th" x="266" y="40">broker</text>
+  <text class="ts" x="326" y="40">one Spring Boot JVM</text>
+
+  <rect class="box" x="270" y="56" width="330" height="94" rx="8"/>
+  <text class="tb" x="284" y="80">REST API  :8080</text>
+  <text class="ts" x="284" y="98">ingest · topics · consumer groups</text>
+  <text class="ts" x="284" y="114">console read API · live consumer (SSE)</text>
+  <text class="ts" x="284" y="130">Swagger UI at /swagger-ui.html</text>
+
+  <rect class="acc" x="270" y="172" width="330" height="86" rx="8"/>
+  <text class="tb" x="284" y="196">Session maps (in memory only)</text>
+  <text class="tms" x="284" y="216">activeSessions · activeUsers</text>
+  <text class="tms" x="284" y="234">consumerStateMap</text>
+
+  <rect class="box" x="270" y="280" width="330" height="94" rx="8"/>
+  <text class="tb" x="284" y="304">gRPC ConsumerStreamingService  :9090</text>
+  <text class="ts" x="284" y="322">join · refresh · pulse</text>
+  <text class="ts" x="284" y="338">listen · ack · leave</text>
+
+  <!-- database -->
+  <rect class="box" x="670" y="40" width="170" height="334" rx="8"/>
+  <text class="tb" x="684" y="64">TimescaleDB :5432</text>
+  <text class="ts" x="684" y="88">metadata tables</text>
+  <text class="tms" x="684" y="106">app_user</text>
+  <text class="tms" x="684" y="122">topic_metadata</text>
+  <text class="tms" x="684" y="138">consumer_metadata</text>
+  <text class="tms" x="684" y="154">deleted_topic_metadata</text>
+  <text class="ts" x="684" y="186">a hypertable per partition</text>
+  <rect class="vio" x="684" y="196" width="142" height="26" rx="5"/>
+  <text class="tms" x="692" y="213">orders_partition_0</text>
+  <rect class="vio" x="684" y="228" width="142" height="26" rx="5"/>
+  <text class="tms" x="692" y="245">orders_partition_1</text>
+  <rect class="vio" x="684" y="260" width="142" height="26" rx="5"/>
+  <text class="tms" x="692" y="277">orders_partition_2</text>
+  <text class="ts" x="684" y="306">…one set per topic</text>
+
+  <!-- monitoring -->
+  <rect class="box" x="270" y="430" width="170" height="52" rx="8"/>
+  <text class="tb mid" x="355" y="461">Prometheus :9091</text>
+  <rect class="box" x="480" y="430" width="140" height="52" rx="8"/>
+  <text class="tb mid" x="550" y="461">Grafana :3000</text>
+
+  <!-- arrows -->
+  <path class="line" d="M200 76H270" marker-end="url(#a-arch)"/>
+  <text class="ts mid" x="235" y="68">HTTP</text>
+  <path class="line" d="M200 190H234V120H270" marker-end="url(#a-arch)"/>
+  <path class="line" d="M200 326H270" marker-end="url(#a-arch)"/>
+  <text class="ts mid" x="235" y="318">gRPC</text>
+  <path class="line" d="M435 150V172" marker-end="url(#a-arch)"/>
+  <path class="line" d="M435 280V258" marker-end="url(#a-arch)"/>
+  <path class="line" d="M600 100H670" marker-end="url(#a-arch)"/>
+  <path class="line" d="M600 326H670" marker-end="url(#a-arch)"/>
+  <text class="ts mid" x="635" y="92">JDBC</text>
+  <text class="ts mid" x="635" y="318">JDBC</text>
+  <path class="line" d="M355 430V400" marker-end="url(#a-arch)"/>
+  <text class="ts" x="363" y="420">scrapes /actuator/prometheus</text>
+  <path class="line" d="M440 456H480" marker-end="url(#a-arch)"/>
+</svg>
+<figcaption><b>The docker compose stack.</b> The highlighted box is what is easiest to forget: group membership lives only in the broker's memory. Everything durable (topics, groups, committed offsets, messages) is in TimescaleDB. pgweb on :8081 is a SQL client on the same database.</figcaption>
+</figure>
+
+<h3>Source map</h3>
+<p>All backend code is under <code>broker/src/main/java/com/streamlite/broker/</code>:</p>
+<div class="table-scroll"><table>
+  <tr><th>Package</th><th>Holds</th></tr>
+  <tr><td><code>topic</code></td><td>Topic and ingestion controllers and services, the <code>TopicType</code> / <code>CleanupPolicy</code> / <code>SchemaType</code> enums</td></tr>
+  <tr><td><code>partition</code></td><td>Partition table builders, ingestion writers, <code>PartitionHashGenerator</code></td></tr>
+  <tr><td><code>consumer</code></td><td><code>ConsumerStreamingServiceImpl</code> (gRPC), <code>ConsumerService</code>, <code>ConsumerConnections</code> (the session maps)</td></tr>
+  <tr><td><code>platform</code></td><td>The console API (<code>PlatformController</code>, <code>PlatformService</code>) and <code>LiveConsumerService</code></td></tr>
+  <tr><td><code>user</code></td><td>Tenants (<code>app_user</code>)</td></tr>
+  <tr><td><code>auth</code></td><td>Request signing: <code>ClientAuthInterceptor</code>, <code>WebConfig</code>, <code>PemUtils</code></td></tr>
+  <tr><td><code>timescale</code></td><td><code>DatastoreConfiguration</code>: the Hikari pool and the raw <code>JdbcTemplate</code></td></tr>
+  <tr><td><code>openapi</code></td><td>OpenAPI metadata for springdoc</td></tr>
+</table></div>
+<p>The gRPC contract is <code>broker/src/main/proto/streamgres.proto</code>, and the database schema is <code>timescaledb/initdb/init.sql</code>.</p>
+
+<h2 id="concepts">Core concepts in one picture</h2>
+<p>A <strong>topic</strong> is split into <strong>partitions</strong>. Each partition is an ordered list of messages numbered by <strong>offset</strong>, starting at 1. A <strong>consumer group</strong> remembers, for each partition, the last offset it has finished with: its <strong>committed offset</strong>. Everything after that is the group's <strong>lag</strong>.</p>
+
+<figure>
+<svg viewBox="0 0 860 300" role="img" aria-label="Topic orders with three partitions and the billing group's committed offsets">
+  <defs><marker id="a-con" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="head"/></marker></defs>
+  <text class="th" x="20" y="28">topic orders · 3 partitions · group billing</text>
+
+  <text class="tb" x="20" y="84">partition 0</text>
+  <text class="tb" x="20" y="148">partition 1</text>
+  <text class="tb" x="20" y="212">partition 2</text>
+
+  <!-- partition 0: offsets 1..9, committed 5 -->
+  <g>
+    <rect class="good" x="120" y="62" width="44" height="34" rx="4"/><text class="tm mid" x="142" y="84">1</text>
+    <rect class="good" x="168" y="62" width="44" height="34" rx="4"/><text class="tm mid" x="190" y="84">2</text>
+    <rect class="good" x="216" y="62" width="44" height="34" rx="4"/><text class="tm mid" x="238" y="84">3</text>
+    <rect class="good" x="264" y="62" width="44" height="34" rx="4"/><text class="tm mid" x="286" y="84">4</text>
+    <rect class="good" x="312" y="62" width="44" height="34" rx="4"/><text class="tm mid" x="334" y="84">5</text>
+    <rect class="warnb" x="360" y="62" width="44" height="34" rx="4"/><text class="tm mid" x="382" y="84">6</text>
+    <rect class="warnb" x="408" y="62" width="44" height="34" rx="4"/><text class="tm mid" x="430" y="84">7</text>
+    <rect class="warnb" x="456" y="62" width="44" height="34" rx="4"/><text class="tm mid" x="478" y="84">8</text>
+    <rect class="warnb" x="504" y="62" width="44" height="34" rx="4"/><text class="tm mid" x="526" y="84">9</text>
+    <path class="aline" d="M358 54V104"/>
+    <text class="ta mid" x="358" y="48">committed 5</text>
+    <text class="tw" x="700" y="84">lag 4</text>
+  </g>
+  <!-- partition 1: offsets 1..6, committed 6 -->
+  <g>
+    <rect class="good" x="120" y="126" width="44" height="34" rx="4"/><text class="tm mid" x="142" y="148">1</text>
+    <rect class="good" x="168" y="126" width="44" height="34" rx="4"/><text class="tm mid" x="190" y="148">2</text>
+    <rect class="good" x="216" y="126" width="44" height="34" rx="4"/><text class="tm mid" x="238" y="148">3</text>
+    <rect class="good" x="264" y="126" width="44" height="34" rx="4"/><text class="tm mid" x="286" y="148">4</text>
+    <rect class="good" x="312" y="126" width="44" height="34" rx="4"/><text class="tm mid" x="334" y="148">5</text>
+    <rect class="good" x="360" y="126" width="44" height="34" rx="4"/><text class="tm mid" x="382" y="148">6</text>
+    <path class="aline" d="M406 118V168"/>
+    <text class="ta mid" x="406" y="114">committed 6</text>
+    <text class="tg" x="700" y="148">lag 0 · caught up</text>
+  </g>
+  <!-- partition 2: offsets 1..11, committed 3 -->
+  <g>
+    <rect class="good" x="120" y="190" width="44" height="34" rx="4"/><text class="tm mid" x="142" y="212">1</text>
+    <rect class="good" x="168" y="190" width="44" height="34" rx="4"/><text class="tm mid" x="190" y="212">2</text>
+    <rect class="good" x="216" y="190" width="44" height="34" rx="4"/><text class="tm mid" x="238" y="212">3</text>
+    <rect class="warnb" x="264" y="190" width="44" height="34" rx="4"/><text class="tm mid" x="286" y="212">4</text>
+    <rect class="warnb" x="312" y="190" width="44" height="34" rx="4"/><text class="tm mid" x="334" y="212">5</text>
+    <rect class="warnb" x="360" y="190" width="44" height="34" rx="4"/><text class="tm mid" x="382" y="212">6</text>
+    <rect class="warnb" x="408" y="190" width="44" height="34" rx="4"/><text class="tm mid" x="430" y="212">7</text>
+    <rect class="warnb" x="456" y="190" width="44" height="34" rx="4"/><text class="tm mid" x="478" y="212">8</text>
+    <rect class="warnb" x="504" y="190" width="44" height="34" rx="4"/><text class="tm mid" x="526" y="212">9</text>
+    <rect class="warnb" x="552" y="190" width="44" height="34" rx="4"/><text class="tm mid" x="574" y="212">10</text>
+    <rect class="warnb" x="600" y="190" width="44" height="34" rx="4"/><text class="tm mid" x="622" y="212">11</text>
+    <path class="aline" d="M262 182V232"/>
+    <text class="ta mid" x="262" y="178">committed 3</text>
+    <text class="tw" x="700" y="212">lag 8</text>
+  </g>
+
+  <!-- legend -->
+  <rect class="good" x="120" y="256" width="18" height="14" rx="3"/><text class="ts" x="146" y="268">processed by billing</text>
+  <rect class="warnb" x="290" y="256" width="18" height="14" rx="3"/><text class="ts" x="316" y="268">lag: not yet acknowledged</text>
+  <path class="line" d="M520 263H600" marker-end="url(#a-con)"/><text class="ts" x="610" y="268">producers append on the right</text>
+</svg>
+<figcaption><b>Offsets are per partition</b>, so "offset 5" only means something together with a partition number. Another group reading the same topic would have its own blue markers and leave these untouched.</figcaption>
+</figure>
+
+<dl class="kbd-list">
+  <dt>tenant</dt><dd>The owner of topics, named in every URL as <code>/user/{tenantId}</code>. Stored in <code>app_user</code>. A fresh database has one tenant, <code>ADMIN</code>.</dd>
+  <dt>topic</dt><dd>A named stream with a fixed number of partitions (1 to 100), chosen at creation.</dd>
+  <dt>partition</dt><dd>One table, <code>&lt;topic&gt;_partition_&lt;n&gt;</code>, in the tenant's own schema. Messages with the same key always land in the same partition, so they stay in order.</dd>
+  <dt>offset</dt><dd>A message's position in its partition, assigned by Postgres. It only grows.</dd>
+  <dt>consumer group</dt><dd>A named reader of a topic, created over REST. Its members split the partitions between them.</dd>
+  <dt>instance</dt><dd>One running member of a group, identified by an <code>instanceId</code> the client chooses.</dd>
+  <dt>session</dt><dd>A UUID that the broker gives an instance for each partition it owns. Every read, heartbeat and ack names a session.</dd>
+  <dt>committed offset</dt><dd>The last offset a group acknowledged on a partition. Reading starts right after it.</dd>
+</dl>
+
+<h2 id="tour">A five-minute tour</h2>
+<p>Every request and response below was captured from a real broker. Start the stack with <code>docker compose up --build</code> from the repository root, then follow along. Timestamps and UUIDs will differ on your machine.</p>
+
+<ol class="steps">
+<li>
+<p><strong>Create a topic with three partitions.</strong></p>
+<pre data-title="request"><code>curl -X POST http://localhost:8080/user/ADMIN/topic/orders \
+  -H 'Content-Type: application/json' \
+  -d '{"partitions": 3, "retentionHours": 168, "cleanupPolicy": "delete",
+       "type": "classic", "description": "Order events", "tags": ["demo"]}'</code></pre>
+<pre data-title="response"><code><span class="out">HTTP/1.1 200
+Topic orders created successfully!</span></code></pre>
+<p>Behind this, the broker created three tables, <code>orders_partition_0</code> to <code>_2</code>, each a TimescaleDB hypertable, in a schema that belongs to the tenant (see <a href="storage.html#partitions">Partition tables</a>).</p>
+</li>
+<li>
+<p><strong>Create a consumer group.</strong> A group must exist before anyone can consume with it.</p>
+<pre data-title="request"><code>curl -X POST http://localhost:8080/user/ADMIN/topic/orders/consumer/billing
+curl http://localhost:8080/user/ADMIN/topic/orders/consumer/billing</code></pre>
+<pre data-title="response (second call, timestamps trimmed)"><code><span class="out">{"topic":"orders","name":"billing","partitionSpec":[
+  {"id":0,"offset":0, …}, {"id":1,"offset":0, …}, {"id":2,"offset":0, …}]}</span></code></pre>
+<p>One row per partition, each with committed offset 0. Since the first message has offset 1, the group will start from the very beginning.</p>
+</li>
+<li>
+<p><strong>Produce four messages.</strong></p>
+<pre data-title="request"><code>curl -X POST http://localhost:8080/user/ADMIN/ingest/orders \
+  -H 'Content-Type: application/json' \
+  -d '[{"messageKey": "order-42", "message": "{\"status\":\"created\"}", "headers": {"source": "checkout"}},
+       {"messageKey": "order-42", "message": "{\"status\":\"paid\"}"},
+       {"messageKey": "order-7",  "message": "{\"status\":\"created\"}"},
+       {"messageKey": "user-1001", "message": "signed up"}]'</code></pre>
+<pre data-title="response"><code><span class="out">HTTP/1.1 202</span></code></pre>
+<p>Both <code>order-42</code> messages went to partition 1, <code>order-7</code> to 0 and <code>user-1001</code> to 2. <a href="producing.html#hashing">Producing</a> works through why.</p>
+</li>
+<li>
+<p><strong>Look without consuming.</strong> The console API reads partitions directly and never moves offsets.</p>
+<pre data-title="request"><code>curl 'http://localhost:8080/user/ADMIN/topic/orders/messages?partition=1&amp;limit=5'</code></pre>
+<pre data-title="response (formatted, timestamps trimmed)"><code><span class="out">{"partition": 1, "messages": [
+  {"partition": 1, "offset": 1, "key": "order-42", "value": "{\"status\":\"created\"}",
+   "headers": "{\"source\": \"checkout\"}", …},
+  {"partition": 1, "offset": 2, "key": "order-42", "value": "{\"status\":\"paid\"}",
+   "headers": null, …}]}</span></code></pre>
+</li>
+<li>
+<p><strong>Consume.</strong> The quickest consumer is the browser live consumer, which you can also open with curl. It joins the group over the same gRPC service a real client uses.</p>
+<pre data-title="request"><code>curl -N 'http://localhost:8080/user/ADMIN/topic/orders/consumer/billing/live?instanceId=billing-1&amp;autoAck=false'</code></pre>
+<pre data-title="response: a Server-Sent Events stream (sessions shortened)"><code><span class="out">event:status
+data:{"instanceId":"billing-1","autoAck":false,"state":"JOINING"}
+
+event:assignment
+data:{"partitions":[{"partition":0,"session":"771b0c64…"},{"partition":1,"session":"53016b22…"},
+                    {"partition":2,"session":"2010cfd8…"}],"instanceId":"billing-1"}
+
+event:status
+data:{"state":"CONSUMING","instanceId":"billing-1"}
+
+event:message
+data:{"partition":0,"offset":1,"key":"order-7","value":"{\"status\":\"created\"}", …,"acked":false}
+
+event:message
+data:{"partition":1,"offset":1,"key":"order-42","value":"{\"status\":\"created\"}", …}
+
+event:message
+data:{"partition":1,"offset":2,"key":"order-42","value":"{\"status\":\"paid\"}", …}
+
+event:message
+data:{"partition":2,"offset":1,"key":"user-1001","value":"signed up", …}
+
+:ping</span></code></pre>
+<p>As the only member, <code>billing-1</code> got all three partitions, one session each. With <code>autoAck=false</code> nothing is committed, so the group's offsets stay at 0; drop the parameter to acknowledge each batch as it is sent. Press Ctrl+C to stop; the broker then makes the instance leave the group.</p>
+</li>
+</ol>
+
+<div class="tip"><p>The web console at <a href="http://localhost:3001/console">localhost:3001/console</a> does all of the above with buttons, and its Live page is the same live consumer. Swagger UI at <a href="http://localhost:8080/swagger-ui.html">localhost:8080/swagger-ui.html</a> lets you try every REST endpoint.</p></div>
+
+<h2 id="reading">How to read this guide</h2>
+<p>The pages follow a message's life: <a href="storage.html">where it is stored</a>, <a href="producing.html">how it gets there</a>, <a href="consuming.html">how it is read</a>, then <a href="platform.html">the console</a> and <a href="operations.html">operations</a>. If you only have time for one page, read <a href="consuming.html">Consuming over gRPC</a>: sessions and rebalancing are the least obvious part of the system.</p>
+<p>Callouts mark things to keep in mind:</p>
+<div class="note"><p>Background that explains why something works the way it does.</p></div>
+<div class="warn"><p>Behaviour that is correct but surprising.</p></div>
+<div class="bug"><p>Behaviour that is wrong today. Each one is also listed on <a href="known-issues.html">Known issues</a>.</p></div>
+
+<div class="pager"><a class="next" href="storage.html"><small>Next</small>Topics and storage →</a></div>
+</main>
+<nav class="toc" aria-label="On this page" hidden></nav>
+</div>
+</body>
+</html>
